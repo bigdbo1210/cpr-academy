@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block extra_css %}
+.stats { display: flex; gap: 13px; flex-wrap: wrap; margin-bottom: 18px; }
+.stat { background: white; border: 1px solid #e4ddcf; border-radius: 10px; padding: 13px 18px; flex: 1 1 200px; }
+.stat .num { font-size: 17px; font-weight: 800; word-break: break-all; }
+.stat .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: #77828f; font-weight: bold; }
+.small { font-size: 12px; color: #77828f; }
+code { background: #eef1f4; padding: 2px 6px; border-radius: 5px; font-size: 13px; word-break: break-all; }
+{% endblock %}
+{% block content %}
+<h1 style="margin-top:0;">Payments &amp; Billing</h1>
+<p style="color:#5a6a7d; margin-top:-6px;">This is where your Stripe connection lives. Students pay on the course pages first; Stripe then tells this site the payment landed, and the student's course activates. Your secrets are stored on the server only — they are never shown again after you save them, just the last four characters so you can confirm which one is in.</p>
+
+<div class="stats">
+    <div class="stat"><div class="num">{{ mode }}</div><div class="lbl">Payments Mode</div></div>
+    <div class="stat"><div class="num">{{ key_masked or 'Not set' }}</div><div class="lbl">Stripe Secret Key ({{ key_source }})</div></div>
+    <div class="stat"><div class="num">{{ wh_masked or 'Not set' }}</div><div class="lbl">Webhook Signing Secret ({{ wh_source }})</div></div>
+</div>
+
+<div class="card" style="margin-bottom:18px;">
+    <h3 style="margin-top:0;">Stripe webhook — paste this address into Stripe</h3>
+    <p>Endpoint URL: <code>{{ webhook_url }}</code></p>
+    <p class="small" style="margin-bottom:0;">In Stripe: Workbench &rarr; Webhooks &rarr; your CPR Academy destination. It should be listening to exactly three events: <strong>checkout.session.completed</strong>, <strong>charge.refunded</strong>, and <strong>charge.dispute.created</strong>. When you create or roll the destination, Stripe shows a signing secret that starts with <code>whsec_</code> — paste it below.</p>
+</div>
+
+<div class="card">
+    <h3 style="margin-top:0;">Connection settings</h3>
+    <form method="POST" action="{{ url_for('instructor_payments') }}">
+        <input type="hidden" name="action" value="save">
+        <div style="margin-bottom:14px;">
+            <label>Payments mode</label>
+            <select name="payments_mode">
+                <option value="off" {% if mode == 'off' %}selected{% endif %}>Off — checkout closed</option>
+                <option value="test" {% if mode == 'test' %}selected{% endif %}>Test — Stripe test keys</option>
+                <option value="live" {% if mode == 'live' %}selected{% endif %}>Live — real payments</option>
+            </select>
+        </div>
+        <div style="margin-bottom:14px;">
+            <label>Stripe secret key <span class="small">(starts with sk_live_ or sk_test_ — leave blank to keep the one already saved)</span></label>
+            <input type="password" name="stripe_secret_key" autocomplete="off" placeholder="{% if key_masked %}Saved: {{ key_masked }} — leave blank to keep{% else %}Paste your Stripe secret key{% endif %}">
+        </div>
+        <div style="margin-bottom:14px;">
+            <label>Webhook signing secret <span class="small">(starts with whsec_ — leave blank to keep the one already saved)</span></label>
+            <input type="password" name="stripe_webhook_secret" autocomplete="off" placeholder="{% if wh_masked %}Saved: {{ wh_masked }} — leave blank to keep{% else %}Paste the whsec_ signing secret from Stripe{% endif %}">
+        </div>
+        <button class="btn" type="submit">Save payment settings</button>
+    </form>
+    {% if key_source == 'portal' or wh_source == 'portal' %}
+    <div style="margin-top:16px; display:flex; gap:8px; flex-wrap:wrap;">
+        {% if key_source == 'portal' %}
+        <form method="POST" action="{{ url_for('instructor_payments') }}" onsubmit="return confirm('Remove the saved Stripe secret key from this site?');">
+            <input type="hidden" name="action" value="clear_key">
+            <button class="btn ghost" type="submit" style="padding:6px 12px; font-size:12.5px;">Remove saved secret key</button>
+        </form>
+        {% endif %}
+        {% if wh_source == 'portal' %}
+        <form method="POST" action="{{ url_for('instructor_payments') }}" onsubmit="return confirm('Remove the saved webhook signing secret from this site?');">
+            <input type="hidden" name="action" value="clear_webhook">
+            <button class="btn ghost" type="submit" style="padding:6px 12px; font-size:12.5px;">Remove saved signing secret</button>
+        </form>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+
+<p style="margin-top:14px;"><a href="{{ url_for('instructor') }}">&larr; Back to Instructor Dashboard</a> &nbsp;·&nbsp; <a href="{{ url_for('signout') }}">Sign out</a></p>
+{% endblock %}

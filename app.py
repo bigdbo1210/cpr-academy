@@ -76,9 +76,11 @@ def blocks_for_date(d):
 app = Flask(__name__)
 app.secret_key = os.environ.get("ACADEMY_SECRET_KEY", "academy-dev-secret-key")
 
-# Payments: "off" (default) | "test" | "live". Live mode is never enabled
-# by code alone — Derrick approves the switch and supplies live keys via
-# the hosting environment. Stripe secrets live ONLY in environment vars.
+# Payments: "off" (default) | "test" | "live". Environment variables are
+# the baseline; values Derrick saves himself in the instructor Payments &
+# Billing portal (/instructor/payments) override them — see
+# payment_settings(). Only Derrick holds the instructor login, and the
+# portal never displays a saved secret back.
 PAYMENTS_MODE = os.environ.get("ACADEMY_PAYMENTS", "off")
 STRIPE_SECRET_KEY = os.environ.get("STRIPE_SECRET_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
@@ -100,8 +102,25 @@ TEST_CHARGE_CENTS = _test_charge_cents()
 
 def _stripe():
     import stripe  # lazy import: the app runs fine without the package in off mode
-    stripe.api_key = STRIPE_SECRET_KEY
+    stripe.api_key = payment_settings()["secret_key"]
     return stripe
+
+
+def payment_settings():
+    """Effective payment configuration. Values Derrick saves in the
+    instructor Payments & Billing portal (stored server-side in the data
+    store) take precedence; environment variables are the fallback.
+    Secrets are never rendered back to any page — the portal shows only
+    whether one is set and its last four characters."""
+    try:
+        saved = load_store().get("settings", {})
+    except Exception:
+        saved = {}
+    return {
+        "mode": saved.get("payments_mode") or PAYMENTS_MODE,
+        "secret_key": saved.get("stripe_secret_key") or STRIPE_SECRET_KEY,
+        "webhook_secret": saved.get("stripe_webhook_secret") or STRIPE_WEBHOOK_SECRET,
+    }
 
 INSTRUCTOR_USER = "ddennis"
 INSTRUCTOR_PASSWORD = os.environ.get("ACADEMY_INSTRUCTOR_PASSWORD", "academy123")  # set ACADEMY_INSTRUCTOR_PASSWORD in production
@@ -480,7 +499,7 @@ def course_detail(cid):
     if not course.get("enrollment_open", True):
         flash(f"Registration for {course['name']} is not open yet — it is in final preparation. Call (502) 835-8535 to be notified.")
     return render_template("course.html", course=course,
-                           payments_mode=PAYMENTS_MODE,
+                           payments_mode=payment_settings()["mode"],
                            test_charge_cents=TEST_CHARGE_CENTS,
                            official_aha=is_official_language(course),
                            how=HOW_IT_WORKS.get(cid, ""),
@@ -506,7 +525,7 @@ def enroll(cid):
         flash("Please read the course disclosures and check the acknowledgment box to enroll — so the format, the document you will receive, and the sales and rescheduling terms are on record for us both.")
         return redirect(url_for("course_detail", cid=cid))
     store = load_store()
-    if PAYMENTS_MODE in ("test", "live"):
+    if payment_settings()["mode"] in ("test", "live"):
         # Pending enrollment first; access activates ONLY when Stripe's
         # signature-verified webhook confirms payment (see stripe_webhook).
         student = next((s for s in store["students"] if s["email"] == email), None)
@@ -612,7 +631,7 @@ def my_courses():
 def payment_blocked(e):
     """When payments are enabled, only paid (or grandfathered) enrollments
     may learn, test, or book. In off mode nothing is ever blocked."""
-    if PAYMENTS_MODE == "off":
+    if payment_settings()["mode"] == "off":
         return False
     return e.get("payment_status") not in ("paid", "not_required")
 
@@ -793,13 +812,14 @@ def stripe_webhook():
     """Signature-verified Stripe webhook. This is the ONLY path that can
     activate a paid enrollment. Idempotent: processed event ids are stored
     and replays are acknowledged without re-applying."""
-    if PAYMENTS_MODE not in ("test", "live") or not STRIPE_WEBHOOK_SECRET:
+    _pay = payment_settings()
+    if _pay["mode"] not in ("test", "live") or not _pay["webhook_secret"]:
         return "payments disabled", 404
     try:
         stripe = _stripe()
         event = stripe.Webhook.construct_event(
             request.get_data(), request.headers.get("Stripe-Signature", ""),
-            STRIPE_WEBHOOK_SECRET)
+            _pay["webhook_secret"])
     except Exception:
         return "invalid signature", 400
     store = load_store()
@@ -939,6 +959,57 @@ def book(eid):
 # -----------------------------
 # Instructor
 # -----------------------------
+
+@app.route("/instructor/payments", methods=["GET", "POST"])
+def instructor_payments():
+    """Payments & Billing portal (instructor only). Derrick pastes the
+    Stripe secret key and the webhook signing secret here; they are stored
+    server-side in the data store and never displayed again — the page
+    shows only whether each is set and its last four characters."""
+    if not session.get("instructor"):
+        return redirect(url_for("instructor_login"))
+    store = load_store()
+    saved = store.setdefault("settings", {})
+    if request.method == "POST":
+        action = request.form.get("action", "save")
+        if action == "save":
+            mode = request.form.get("payments_mode", "off")
+            if mode not in ("off", "test", "live"):
+                mode = "off"
+            saved["payments_mode"] = mode
+            key = (request.form.get("stripe_secret_key") or "").strip()
+            if key:
+                saved["stripe_secret_key"] = key
+            whsec = (request.form.get("stripe_webhook_secret") or "").strip()
+            if whsec:
+                saved["stripe_webhook_secret"] = whsec
+            save_store(store)
+            flash("Payment settings saved.")
+        elif action == "clear_key":
+            saved.pop("stripe_secret_key", None)
+            save_store(store)
+            flash("Saved Stripe secret key removed. The environment key (if any) is in effect.")
+        elif action == "clear_webhook":
+            saved.pop("stripe_webhook_secret", None)
+            save_store(store)
+            flash("Saved webhook signing secret removed. The environment secret (if any) is in effect.")
+        return redirect(url_for("instructor_payments"))
+    eff = payment_settings()
+
+    def mask(value):
+        return ("••••••••" + value[-4:]) if value else ""
+
+    return render_template(
+        "instructor_payments.html",
+        mode=eff["mode"],
+        key_masked=mask(eff["secret_key"]),
+        key_source=("portal" if saved.get("stripe_secret_key")
+                    else "environment" if STRIPE_SECRET_KEY else "none"),
+        wh_masked=mask(eff["webhook_secret"]),
+        wh_source=("portal" if saved.get("stripe_webhook_secret")
+                   else "environment" if STRIPE_WEBHOOK_SECRET else "none"),
+        webhook_url=request.host_url.rstrip("/") + "/webhooks/stripe")
+
 
 @app.route("/instructor/login", methods=["GET", "POST"])
 def instructor_login():
