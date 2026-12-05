@@ -4,6 +4,12 @@
     ACADEMY_PAYMENTS=live .venv-test/bin/python tests/test_checkout_local.py live
     ACADEMY_PAYMENTS=live ACADEMY_TEST_CHARGE_CENTS=100 \
         .venv-test/bin/python tests/test_checkout_local.py testcharge
+    ACADEMY_PAYMENTS=live ACADEMY_INSTRUCTOR_PASSWORD=<pw> \
+        .venv-test/bin/python tests/test_checkout_local.py reconcile
+
+The live, testcharge and reconcile scenarios also need a webhook secret in
+the environment (any value — the fake module does not verify signatures):
+    STRIPE_WEBHOOK_SECRET=whsec_test_local
 
 Uses the fake stripe module in tests/fake_stripe and a throwaway data file.
 No live Stripe calls, no real keys.
@@ -116,15 +122,24 @@ def scenario_live():
     check("live: webhook 200 + enrollment paid",
           r.status_code == 200 and e["payment_status"] == "paid"
           and e["status"] == "ENROLLED", f"status={e['status']} pay={e['payment_status']}")
-    # Amount-mismatch webhook is rejected (enrollment stays pending).
+    # Amount-mismatch webhook is rejected with a 400 (so Stripe keeps
+    # retrying and the failure stays visible) and does NOT activate.
     enroll(client)
     pend2 = pending_enrollment()
     r = post_webhook(client, pend2["id"], 9999, "evt_live_bad")
     store = academy.load_store()
     e2 = academy.find_enrollment(store, pend2["id"])
     check("live: mismatched amount does NOT activate enrollment",
-          r.status_code == 200 and e2["payment_status"] == "pending"
+          r.status_code == 400 and e2["payment_status"] == "pending"
           and e2["status"] == "PENDING_PAYMENT")
+    # The rejected event was not marked processed: the same event id with
+    # the correct amount still activates the enrollment.
+    r = post_webhook(client, pend2["id"], 8300, "evt_live_bad")
+    store = academy.load_store()
+    e2 = academy.find_enrollment(store, pend2["id"])
+    check("live: corrected redelivery of same event activates enrollment",
+          r.status_code == 200 and e2["payment_status"] == "paid"
+          and e2["status"] == "ENROLLED")
 
 
 def scenario_testcharge():
@@ -157,7 +172,55 @@ def scenario_testcharge():
           e["payment_status"] == "paid" and e["status"] == "ENROLLED")
 
 
-SCENARIOS = {"off": scenario_off, "live": scenario_live, "testcharge": scenario_testcharge}
+def scenario_reconcile():
+    import stripe as fake_stripe  # the fake module (first on sys.path)
+    holder = {}
+
+    def fake_retrieve(session_id):
+        return {"id": session_id, "payment_status": "paid", "currency": "usd",
+                "amount_total": 8300, "payment_intent": "pi_test_fake",
+                "metadata": {"enrollment_id": holder.get("eid", ""),
+                             "course_id": COURSE}}
+
+    fake_stripe.checkout.Session.retrieve = staticmethod(fake_retrieve)
+    client = academy.app.test_client()
+    # 1) The billing success page reconciles the signed-in student's pending
+    #    enrollment straight from Stripe — no webhook involved.
+    enroll(client)
+    pend = pending_enrollment()
+    holder["eid"] = pend["id"]
+    r = client.get("/billing/success")
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("reconcile: success page activates paid enrollment without webhook",
+          r.status_code == 200 and e["payment_status"] == "paid"
+          and e["status"] == "ENROLLED",
+          f"status={e['status']} pay={e['payment_status']}")
+    # 2) The instructor Payments & Billing "reconcile" action recovers a
+    #    different pending enrollment.
+    enroll(client)
+    pend2 = pending_enrollment()
+    holder["eid"] = pend2["id"]
+    pw = os.environ.get("ACADEMY_INSTRUCTOR_PASSWORD", "")
+    check("reconcile: instructor password env set", bool(pw))
+    client.post("/instructor/login", data={"username": "ddennis", "password": pw})
+    r = client.post("/instructor/payments", data={"action": "reconcile"})
+    store = academy.load_store()
+    e2 = academy.find_enrollment(store, pend2["id"])
+    check("reconcile: instructor action activates paid enrollment",
+          r.status_code == 302 and e2["payment_status"] == "paid"
+          and e2["status"] == "ENROLLED",
+          f"status={e2['status']} pay={e2['payment_status']}")
+    # 3) Idempotent: a second full reconcile recovers nothing.
+    store = academy.load_store()
+    counts = academy.reconcile_pending_payments(store)
+    academy.save_store(store)
+    check("reconcile: second run recovers nothing (idempotent)",
+          counts["recovered"] == 0, f"counts={counts}")
+
+
+SCENARIOS = {"off": scenario_off, "live": scenario_live, "testcharge": scenario_testcharge,
+             "reconcile": scenario_reconcile}
 
 if __name__ == "__main__":
     name = sys.argv[1]

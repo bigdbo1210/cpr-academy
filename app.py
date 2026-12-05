@@ -801,11 +801,106 @@ def certificate(code):
 
 @app.route("/billing/success")
 def billing_success():
+    # Reconcile on arrival: if Stripe's webhook has not landed yet (or
+    # failed), verify this student's pending enrollments directly against
+    # Stripe before showing the success page. Never let a reconcile error
+    # break the page — the webhook remains the primary path.
+    try:
+        if session.get("student_id") and payment_settings()["mode"] in ("test", "live"):
+            store = load_store()
+            reconcile_pending_payments(store, student_id=session["student_id"])
+            save_store(store)
+    except Exception:
+        pass
     return render_template("billing.html", state="success")
 
 @app.route("/billing/cancel")
 def billing_cancel():
     return render_template("billing.html", state="cancel")
+
+
+def _webhook_log(store, kind, detail):
+    """Append a payment-diagnostics entry the instructor can read on the
+    Payments & Billing page. Capped so the store stays small."""
+    log = store.setdefault("webhook_log", [])
+    log.append({"at": now_iso(), "kind": kind, "detail": detail})
+    del log[:-100]
+
+
+def _activation_blocker(e, course, obj):
+    """Return None when a paid Stripe checkout object may activate its
+    enrollment, otherwise a plain reason string. The four checks: a real
+    enrollment, a real course, payment_status 'paid', currency 'usd', and
+    the amount exactly matching what the enrollment expected."""
+    if e is None:
+        return "no enrollment matches the checkout metadata"
+    if course is None:
+        return "enrollment's course no longer exists"
+    if obj.get("payment_status") != "paid":
+        return "payment_status is %r, not 'paid'" % obj.get("payment_status")
+    if obj.get("currency") != "usd":
+        return "currency is %r, not 'usd'" % obj.get("currency")
+    expected_cents = e.get("expected_amount_cents") or int(course["price"]) * 100
+    if obj.get("amount_total") != expected_cents:
+        return "amount_total %r does not match expected %r" % (
+            obj.get("amount_total"), expected_cents)
+    return None
+
+
+def _activate_paid_enrollment(store, e, obj):
+    """Apply a verified paid checkout to its enrollment. Only ever called
+    after _activation_blocker passes, and only on PENDING_PAYMENT
+    enrollments, so replays and reconciles can never double-assign a
+    license or re-activate a settled enrollment."""
+    course = find_course(e["course_id"])
+    e["status"] = "ENROLLED"
+    e["payment_status"] = "paid"
+    if course and course_workflow(course) == "aha_blended":
+        # Automatic assignment only after verified payment.
+        e["status"] = "LICENSE_ASSIGNED" if assign_license(store, e) else "AWAITING_LICENSE"
+    e["stripe_session_id"] = obj.get("id")
+    e["stripe_payment_intent"] = obj.get("payment_intent")
+    e["paid_at"] = now_iso()
+    e["amount_paid"] = obj.get("amount_total")
+
+
+def reconcile_pending_payments(store, student_id=None):
+    """Backup path when a webhook is delayed or lost: ask Stripe directly
+    about every PENDING_PAYMENT enrollment's checkout session and activate
+    the ones Stripe confirms as paid. Mutates the store (the caller saves).
+    Returns counts: recovered / still_pending / errors."""
+    counts = {"recovered": 0, "still_pending": 0, "errors": 0}
+    if payment_settings()["mode"] not in ("test", "live"):
+        return counts
+    try:
+        stripe = _stripe()
+    except Exception:
+        return counts
+    for e in store["enrollments"]:
+        if e.get("status") != "PENDING_PAYMENT" or not e.get("stripe_session_id"):
+            continue
+        if student_id and e.get("student_id") != student_id:
+            continue
+        try:
+            obj = stripe.checkout.Session.retrieve(e["stripe_session_id"])
+        except Exception as exc:
+            counts["errors"] += 1
+            _webhook_log(store, "reconcile_error",
+                         "%s: Stripe lookup failed (%s)" % (e["id"], exc))
+            continue
+        course = find_course(e["course_id"])
+        blocker = _activation_blocker(e, course, obj)
+        if blocker is None:
+            _activate_paid_enrollment(store, e, obj)
+            counts["recovered"] += 1
+            _webhook_log(store, "reconciled",
+                         "%s activated from Stripe session %s" % (e["id"], obj.get("id")))
+        elif obj.get("payment_status") == "paid":
+            counts["errors"] += 1
+            _webhook_log(store, "reconcile_blocked", "%s: %s" % (e["id"], blocker))
+        else:
+            counts["still_pending"] += 1
+    return counts
 
 @app.route("/webhooks/stripe", methods=["POST"])
 def stripe_webhook():
@@ -821,6 +916,13 @@ def stripe_webhook():
             request.get_data(), request.headers.get("Stripe-Signature", ""),
             _pay["webhook_secret"])
     except Exception:
+        try:
+            _store = load_store()
+            _webhook_log(_store, "invalid_signature",
+                         "Stripe delivery rejected — signature did not match the saved webhook secret")
+            save_store(_store)
+        except Exception:
+            pass
         return "invalid signature", 400
     store = load_store()
     seen = store.setdefault("stripe_events", [])
@@ -828,29 +930,30 @@ def stripe_webhook():
         return "already processed", 200
     etype = event["type"]
     obj = event["data"]["object"]
-    if etype == "checkout.session.completed":
+    if etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
         eid = (obj.get("metadata") or {}).get("enrollment_id")
         e = find_enrollment(store, eid) if eid else None
         course = find_course(e["course_id"]) if e else None
-        expected_cents = (e.get("expected_amount_cents") if e else None) or (int(course["price"]) * 100 if course else None)
-        if (e and course and obj.get("payment_status") == "paid"
-                and obj.get("currency") == "usd"
-                and obj.get("amount_total") == expected_cents):
-            e["status"] = "ENROLLED"
-            e["payment_status"] = "paid"
-            if course_workflow(course) == "aha_blended":
-                # Automatic assignment only after verified payment.
-                e["status"] = "LICENSE_ASSIGNED" if assign_license(store, e) else "AWAITING_LICENSE"
-            e["stripe_session_id"] = obj.get("id")
-            e["stripe_payment_intent"] = obj.get("payment_intent")
-            e["paid_at"] = now_iso()
-            e["amount_paid"] = obj.get("amount_total")
+        blocker = _activation_blocker(e, course, obj)
+        if blocker is not None:
+            # Do NOT mark the event processed and do NOT answer 200: a
+            # failed verification must stay visible and retryable instead
+            # of leaving the enrollment silently pending forever.
+            _webhook_log(store, "verification_failed",
+                         "%s (%s): %s" % (event["id"], etype, blocker))
+            save_store(store)
+            return "payment verification failed: " + blocker, 400
+        if e.get("status") == "PENDING_PAYMENT":
+            _activate_paid_enrollment(store, e, obj)
+            _webhook_log(store, "activated",
+                         "%s activated by %s (event %s)" % (e["id"], etype, event["id"]))
     elif etype in ("charge.refunded", "charge.dispute.created"):
         pi = obj.get("payment_intent")
         for e in store["enrollments"]:
             if e.get("stripe_payment_intent") == pi and pi:
                 e["payment_status"] = "refunded" if etype == "charge.refunded" else "disputed"
                 e["status"] = "REFUNDED" if etype == "charge.refunded" else e["status"]
+                _webhook_log(store, etype, "%s marked %s" % (e["id"], e["payment_status"]))
     seen.append(event["id"])
     save_store(store)
     return "ok", 200
@@ -993,6 +1096,12 @@ def instructor_payments():
             saved.pop("stripe_webhook_secret", None)
             save_store(store)
             flash("Saved webhook signing secret removed. The environment secret (if any) is in effect.")
+        elif action == "reconcile":
+            counts = reconcile_pending_payments(store)
+            save_store(store)
+            flash("Reconciled with Stripe: %d payment(s) recovered and activated, "
+                  "%d still pending, %d could not be verified."
+                  % (counts["recovered"], counts["still_pending"], counts["errors"]))
         return redirect(url_for("instructor_payments"))
     eff = payment_settings()
 
@@ -1008,7 +1117,8 @@ def instructor_payments():
         wh_masked=mask(eff["webhook_secret"]),
         wh_source=("portal" if saved.get("stripe_webhook_secret")
                    else "environment" if STRIPE_WEBHOOK_SECRET else "none"),
-        webhook_url=request.host_url.rstrip("/") + "/webhooks/stripe")
+        webhook_url=request.host_url.rstrip("/") + "/webhooks/stripe",
+        webhook_log=list(reversed(store.get("webhook_log", [])))[:15])
 
 
 @app.route("/instructor/login", methods=["GET", "POST"])

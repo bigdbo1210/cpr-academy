@@ -63,5 +63,26 @@ code { background: #eef1f4; padding: 2px 6px; border-radius: 5px; font-size: 13p
     {% endif %}
 </div>
 
+<div class="card" style="margin-top:18px;">
+    <h3 style="margin-top:0;">Payment recovery</h3>
+    <p>If Stripe shows a payment as completed but a student's course still says payment pending, use this to ask Stripe directly about every pending enrollment and activate the ones Stripe confirms as paid. It never charges anyone again, and it is safe to run more than once.</p>
+    <form method="POST" action="{{ url_for('instructor_payments') }}">
+        <input type="hidden" name="action" value="reconcile">
+        <button class="btn" type="submit">Reconcile payments with Stripe</button>
+    </form>
+</div>
+
+{% if webhook_log %}
+<div class="card" style="margin-top:18px;">
+    <h3 style="margin-top:0;">Recent Stripe activity</h3>
+    <p class="small">The latest messages between Stripe and this site, newest first. "Invalid signature" means the webhook signing secret saved above does not match the secret on the Stripe endpoint that is sending — re-paste it from that endpoint in Stripe.</p>
+    <ul style="margin-bottom:0; padding-left:18px;">
+        {% for entry in webhook_log %}
+        <li style="margin-bottom:6px;"><strong>{{ entry.kind }}</strong> — {{ entry.detail }}<br><span class="small">{{ entry.at }}</span></li>
+        {% endfor %}
+    </ul>
+</div>
+{% endif %}
+
 <p style="margin-top:14px;"><a href="{{ url_for('instructor') }}">&larr; Back to Instructor Dashboard</a> &nbsp;·&nbsp; <a href="{{ url_for('signout') }}">Sign out</a></p>
 {% endblock %}
