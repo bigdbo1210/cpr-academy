@@ -6,13 +6,22 @@
         .venv-test/bin/python tests/test_checkout_local.py testcharge
     ACADEMY_PAYMENTS=live ACADEMY_INSTRUCTOR_PASSWORD=<pw> \
         .venv-test/bin/python tests/test_checkout_local.py reconcile
+    ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py stripeobj
+    ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py duplicate
+    ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py concurrent
 
 The live, testcharge and reconcile scenarios also need a webhook secret in
 the environment (any value — the fake module does not verify signatures):
     STRIPE_WEBHOOK_SECRET=whsec_test_local
 
-Uses the fake stripe module in tests/fake_stripe and a throwaway data file.
-No live Stripe calls, no real keys.
+The fake stripe module returns StripeObject instances (attribute access,
+no .get()) — NOT plain dicts — so dict-style misuse of Stripe API objects
+raises AttributeError in the harness exactly as it did in production on
+December 4, 2026. Uses a throwaway data file. No live Stripe calls, no
+real keys.
 """
 import json
 import os
@@ -50,10 +59,10 @@ def capture():
         return json.load(f)
 
 
-def enroll(client):
+def enroll(client, course=COURSE):
     if os.path.exists(CAPTURE):
         os.remove(CAPTURE)
-    return client.post(f"/enroll/{COURSE}", data=FORM)
+    return client.post(f"/enroll/{course}", data=FORM)
 
 
 def pending_enrollment():
@@ -62,13 +71,13 @@ def pending_enrollment():
     return pend[-1] if pend else None
 
 
-def post_webhook(client, eid, amount_total, event_id):
+def post_webhook(client, eid, amount_total, event_id, course=COURSE):
     event = {
         "id": event_id, "type": "checkout.session.completed",
         "data": {"object": {
             "id": "cs_test_fake123", "payment_status": "paid", "currency": "usd",
             "amount_total": amount_total, "payment_intent": "pi_test_fake",
-            "metadata": {"enrollment_id": eid, "course_id": COURSE},
+            "metadata": {"enrollment_id": eid, "course_id": course},
         }},
     }
     return client.post("/webhooks/stripe", data=json.dumps(event),
@@ -177,10 +186,12 @@ def scenario_reconcile():
     holder = {}
 
     def fake_retrieve(session_id):
-        return {"id": session_id, "payment_status": "paid", "currency": "usd",
-                "amount_total": 8300, "payment_intent": "pi_test_fake",
-                "metadata": {"enrollment_id": holder.get("eid", ""),
-                             "course_id": COURSE}}
+        # A StripeObject, like the real SDK returns — NOT a plain dict.
+        return fake_stripe.StripeObject({
+            "id": session_id, "payment_status": "paid", "currency": "usd",
+            "amount_total": 8300, "payment_intent": "pi_test_fake",
+            "metadata": {"enrollment_id": holder.get("eid", ""),
+                         "course_id": COURSE}})
 
     fake_stripe.checkout.Session.retrieve = staticmethod(fake_retrieve)
     client = academy.app.test_client()
@@ -219,8 +230,253 @@ def scenario_reconcile():
           counts["recovered"] == 0, f"counts={counts}")
 
 
+def scenario_stripeobj():
+    """Regression for the December 4, 2026 HTTP 500s: Stripe API objects
+    are StripeObjects, not dicts. The fake's construct_event/retrieve
+    return StripeObjects with no .get(); the app must normalize them and
+    activate the enrollment instead of crashing."""
+    import stripe as fake_stripe  # the fake module (first on sys.path)
+    probe = fake_stripe.Webhook.construct_event(json.dumps({
+        "id": "evt_probe", "type": "checkout.session.completed",
+        "data": {"object": {"id": "cs_probe", "metadata": {"enrollment_id": "X"}}}}),
+        "t=1,v1=fake", "whsec_test_local")
+    check("stripeobj: fake event is a StripeObject, not a dict",
+          isinstance(probe, fake_stripe.StripeObject) and not isinstance(probe, dict))
+    check("stripeobj: attribute and [] access work",
+          probe.id == "evt_probe" and probe["data"]["object"]["id"] == "cs_probe")
+    raised = False
+    try:
+        probe.get("id")
+    except AttributeError:
+        raised = True
+    check("stripeobj: .get() on a StripeObject raises AttributeError "
+          "(the production failure mode)", raised)
+    nested_raised = False
+    try:
+        probe["data"]["object"].get("metadata")
+    except AttributeError:
+        nested_raised = True
+    check("stripeobj: nested .get() also raises AttributeError", nested_raised)
+    check("stripeobj: to_dict() yields plain dicts",
+          isinstance(probe.to_dict()["data"]["object"], dict))
+
+    client = academy.app.test_client()
+    enroll(client)
+    pend = pending_enrollment()
+    r = post_webhook(client, pend["id"], 8300, "evt_obj_ok")
+    check("stripeobj: webhook answers 200, not 500",
+          r.status_code == 200, f"got {r.status_code}")
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("stripeobj: enrollment activated from StripeObject payload",
+          e["payment_status"] == "paid" and e["status"] == "ENROLLED",
+          f"status={e['status']} pay={e['payment_status']}")
+
+    # Reconcile path with a StripeObject session, through the real
+    # billing-success route (which runs reconcile in a store transaction).
+    holder = {}
+
+    def fake_retrieve(session_id):
+        return fake_stripe.StripeObject({
+            "id": session_id, "payment_status": "paid", "currency": "usd",
+            "amount_total": 8300, "payment_intent": "pi_test_fake",
+            "metadata": {"enrollment_id": holder.get("eid", ""),
+                         "course_id": COURSE}})
+
+    fake_stripe.checkout.Session.retrieve = staticmethod(fake_retrieve)
+    enroll(client)
+    pend2 = pending_enrollment()
+    holder["eid"] = pend2["id"]
+    r = client.get("/billing/success")
+    store = academy.load_store()
+    e2 = academy.find_enrollment(store, pend2["id"])
+    check("stripeobj: reconcile activates from a StripeObject session",
+          r.status_code == 200 and e2["payment_status"] == "paid"
+          and e2["status"] == "ENROLLED",
+          f"status={e2['status']} pay={e2['payment_status']}")
+
+
+def _add_license(lic_id, course_id):
+    store = academy.load_store()
+    store["licenses"].append({
+        "id": lic_id, "code": "TEST-CODE-" + lic_id, "kind": "code",
+        "course_id": course_id, "status": "available", "is_sample": True,
+        "note": "Local test license — not a real AHA license.",
+        "added_at": academy.now_iso(), "assigned_to": None, "assigned_at": None})
+    academy.save_store(store)
+
+
+def _assigned_licenses(store, eid):
+    return [lic for lic in store["licenses"]
+            if lic.get("assigned_to") == eid and lic["status"] == "assigned"]
+
+
+def scenario_duplicate():
+    """Duplicate protection: the same event twice, a second event for an
+    already-activated enrollment, and a corrected redelivery after a 400
+    must each yield exactly one activation and one license."""
+    client = academy.app.test_client()
+    _add_license("LIC-TEST-DUP-1", "bls")
+    enroll(client, "bls")  # BLS Provider (Blended) — $173 = 17300, license path
+    pend = pending_enrollment()
+    check("dup: pending enrollment expects 17300",
+          pend is not None and pend.get("expected_amount_cents") == 17300)
+    r = post_webhook(client, pend["id"], 17300, "evt_dup_1", course="bls")
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("dup: first delivery activates + assigns exactly one license",
+          r.status_code == 200 and e["status"] == "LICENSE_ASSIGNED"
+          and len(_assigned_licenses(store, pend["id"])) == 1,
+          f"status={e['status']} licenses={len(_assigned_licenses(store, pend['id']))}")
+    first_license = e.get("license_id")
+    # Same event redelivered: acknowledged, nothing re-applied.
+    r = post_webhook(client, pend["id"], 17300, "evt_dup_1", course="bls")
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("dup: same event redelivered is a no-op",
+          r.status_code == 200 and b"already processed" in r.data
+          and e["status"] == "LICENSE_ASSIGNED"
+          and e.get("license_id") == first_license
+          and len(_assigned_licenses(store, pend["id"])) == 1)
+    # A different event for the same (already settled) enrollment must not
+    # assign a second license or re-activate.
+    r = post_webhook(client, pend["id"], 17300, "evt_dup_2", course="bls")
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("dup: second event on settled enrollment assigns no second license",
+          r.status_code == 200 and e.get("license_id") == first_license
+          and len(_assigned_licenses(store, pend["id"])) == 1)
+    # Corrected redelivery after a 400: wrong amount first (rejected, not
+    # marked processed), then the same event id with the right amount.
+    _add_license("LIC-TEST-DUP-2", "bls")
+    enroll(client, "bls")
+    pend2 = pending_enrollment()
+    r = post_webhook(client, pend2["id"], 9999, "evt_dup_3", course="bls")
+    store = academy.load_store()
+    e2 = academy.find_enrollment(store, pend2["id"])
+    check("dup: wrong amount rejected 400, still pending, no license",
+          r.status_code == 400 and e2["status"] == "PENDING_PAYMENT"
+          and len(_assigned_licenses(store, pend2["id"])) == 0)
+    r = post_webhook(client, pend2["id"], 17300, "evt_dup_3", course="bls")
+    store = academy.load_store()
+    e2 = academy.find_enrollment(store, pend2["id"])
+    check("dup: corrected redelivery activates with exactly one license",
+          r.status_code == 200 and e2["status"] == "LICENSE_ASSIGNED"
+          and len(_assigned_licenses(store, pend2["id"])) == 1,
+          f"status={e2['status']}")
+    assigned_total = [lic for lic in store["licenses"] if lic["status"] == "assigned"]
+    check("dup: exactly two licenses assigned overall (one per enrollment)",
+          len(assigned_total) == 2, f"got {len(assigned_total)}")
+
+
+def scenario_concurrent():
+    """Concurrency controls: a stale save is refused instead of
+    overwriting, and simultaneous payment-critical cycles (webhook +
+    enrollment creation, two store transactions) lose no records.
+    Runs against the store layer with threads (file mode locally; the
+    same store_transaction uses SELECT ... FOR UPDATE under PostgreSQL)."""
+    import threading
+
+    # A) Optimistic version check: two copies loaded at the same version;
+    # the first save wins, the second is refused — not applied.
+    s1 = academy.load_store()
+    s2 = academy.load_store()
+    s1["enrollments"].append({"id": "ENR-CONC-A", "student_id": "STU-CONC",
+                              "course_id": COURSE, "status": "ENROLLED"})
+    academy.save_store(s1)
+    s2["enrollments"].append({"id": "ENR-CONC-B", "student_id": "STU-CONC",
+                              "course_id": COURSE, "status": "ENROLLED"})
+    refused = False
+    try:
+        academy.save_store(s2)
+    except academy.StoreConflictError:
+        refused = True
+    check("concurrent: stale save refused with StoreConflictError", refused)
+    store = academy.load_store()
+    ids = [e["id"] for e in store["enrollments"]]
+    check("concurrent: winner's record intact, stale record never landed",
+          "ENR-CONC-A" in ids and "ENR-CONC-B" not in ids)
+    version_after_a = store["_version"]
+
+    # B) Two store transactions released at the same instant.
+    barrier = threading.Barrier(2)
+    errors = []
+
+    def worker(tag):
+        def mut(s):
+            s["enrollments"].append({"id": "ENR-THREAD-" + tag,
+                                     "student_id": "STU-CONC",
+                                     "course_id": COURSE, "status": "ENROLLED"})
+        try:
+            barrier.wait(timeout=15)
+            academy.store_transaction(mut)
+        except Exception as exc:  # noqa: BLE001 — reported as a check below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(tag,)) for tag in ("1", "2")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    check("concurrent: both store transactions completed without error",
+          not errors, f"errors={errors}")
+    store = academy.load_store()
+    ids = [e["id"] for e in store["enrollments"]]
+    check("concurrent: both transaction records survived (no lost update)",
+          "ENR-THREAD-1" in ids and "ENR-THREAD-2" in ids)
+    check("concurrent: version advanced once per committed cycle",
+          store["_version"] == version_after_a + 2,
+          f"version={store['_version']} expected {version_after_a + 2}")
+
+    # C) A webhook activation and an enrollment creation at the same
+    # instant: both effects must land.
+    client = academy.app.test_client()
+    enroll(client)
+    pend = pending_enrollment()
+    barrier2 = threading.Barrier(2)
+    outcome = {}
+
+    def webhook_worker():
+        c = academy.app.test_client()
+        try:
+            barrier2.wait(timeout=15)
+            outcome["webhook"] = post_webhook(c, pend["id"], 8300, "evt_conc_hook")
+        except Exception as exc:  # noqa: BLE001
+            outcome["webhook_error"] = exc
+
+    def enroll_worker():
+        def mut(s):
+            s["enrollments"].append({"id": "ENR-CONC-NEW",
+                                     "student_id": "STU-CONC",
+                                     "course_id": COURSE,
+                                     "status": "PENDING_PAYMENT"})
+        try:
+            barrier2.wait(timeout=15)
+            academy.store_transaction(mut)
+        except Exception as exc:  # noqa: BLE001
+            outcome["enroll_error"] = exc
+
+    t1 = threading.Thread(target=webhook_worker)
+    t2 = threading.Thread(target=enroll_worker)
+    t1.start()
+    t2.start()
+    t1.join(timeout=30)
+    t2.join(timeout=30)
+    check("concurrent: simultaneous webhook + enrollment ran clean",
+          "webhook_error" not in outcome and "enroll_error" not in outcome
+          and outcome.get("webhook") is not None
+          and outcome["webhook"].status_code == 200,
+          f"outcome={ {k: type(v).__name__ for k, v in outcome.items()} }")
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("concurrent: webhook activation AND new enrollment both survived",
+          e is not None and e["payment_status"] == "paid"
+          and academy.find_enrollment(store, "ENR-CONC-NEW") is not None)
+
+
 SCENARIOS = {"off": scenario_off, "live": scenario_live, "testcharge": scenario_testcharge,
-             "reconcile": scenario_reconcile}
+             "reconcile": scenario_reconcile, "stripeobj": scenario_stripeobj,
+             "duplicate": scenario_duplicate, "concurrent": scenario_concurrent}
 
 if __name__ == "__main__":
     name = sys.argv[1]

@@ -16,6 +16,7 @@ from flask import Flask, render_template, request, redirect, url_for, flash, ses
 import json
 import os
 import secrets
+import threading
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
@@ -104,6 +105,30 @@ def _stripe():
     import stripe  # lazy import: the app runs fine without the package in off mode
     stripe.api_key = payment_settings()["secret_key"]
     return stripe
+
+
+def _stripe_to_plain(obj):
+    """Normalize a Stripe API object into plain dicts, lists and scalars.
+
+    The Stripe library returns StripeObject instances (from
+    Webhook.construct_event, checkout Session.create/retrieve, ...).
+    Code downstream of those calls uses plain-dict access (.get(), []),
+    and on December 4, 2026 a signature-verified webhook delivery died
+    with AttributeError -> HTTP 500 because a Stripe object was treated
+    as a plain dict — the enrollment stayed PENDING_PAYMENT even though
+    Stripe had the payment as paid. Every Stripe response is therefore
+    converted at the boundary, before any verification logic runs, so
+    the rest of the app only ever sees plain data."""
+    if hasattr(obj, "to_dict"):
+        try:
+            obj = obj.to_dict()
+        except Exception:
+            pass
+    if isinstance(obj, dict):
+        return {key: _stripe_to_plain(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_stripe_to_plain(value) for value in obj]
+    return obj
 
 
 def payment_settings():
@@ -364,7 +389,14 @@ def course_questions(course):
 # Production storage is Render PostgreSQL whenever DATABASE_URL is set:
 # the whole store lives as one JSONB document in a single-row table and
 # every save is a single atomic upsert, so deploys and restarts can never
-# erase it and simultaneous writes can never tear it. (December 4, 2026:
+# erase it and simultaneous writes can never tear it. The document also
+# carries a version counter: a plain save lands only if the stored
+# version still matches the version that was loaded (a mismatch raises
+# StoreConflictError instead of overwriting), and payment-critical
+# load-modify-save cycles run through store_transaction(), which locks
+# the row with SELECT ... FOR UPDATE and retries the whole cycle on a
+# version race — so simultaneous writes can never silently lose a
+# record either. (December 4, 2026:
 # the old JSON file lived on Render's temporary disk and the 8:41 PM deploy
 # wiped a night of test enrollments and saved settings — see
 # recovery-2026-12-04/data-loss-assessment.md.) Without DATABASE_URL the
@@ -382,6 +414,34 @@ def _db_conn():
         "updated_at timestamptz NOT NULL DEFAULT now())")
     return conn
 
+STORE_VERSION_KEY = "_version"
+
+class StoreConflictError(Exception):
+    """A save lost the optimistic-version race: the store changed after
+    this copy was loaded. The write is refused — never applied over the
+    newer data — and the caller retries the whole load-modify-save cycle
+    against a freshly loaded store (see store_transaction)."""
+
+def _store_version(store):
+    if isinstance(store, dict):
+        value = store.get(STORE_VERSION_KEY, 0)
+        if isinstance(value, int):
+            return value
+    return 0
+
+def _is_version_race(exc):
+    """True for errors that mean 'another writer got there first' and a
+    retry of the whole cycle is the right response."""
+    if isinstance(exc, StoreConflictError):
+        return True
+    return type(exc).__name__ in (
+        "UniqueViolation", "SerializationFailure", "DeadlockDetected")
+
+# Serializes file-mode critical sections within this process. (Database
+# mode does not rely on it: PostgreSQL row locking does the job there,
+# across processes as well.)
+_FILE_LOCK = threading.RLock()
+
 def _load_store_db():
     with _db_conn() as conn:
         row = conn.execute("SELECT doc FROM academy_store WHERE id = 1").fetchone()
@@ -391,15 +451,117 @@ def _load_store_db():
     return json.loads(doc) if isinstance(doc, str) else doc
 
 def _save_store_db(store):
+    """Version-checked save: the update lands only if the database still
+    holds the version this store was loaded at. A mismatch raises
+    StoreConflictError instead of silently overwriting the newer data
+    (the lost-update failure the Phase 2 review flagged)."""
     from psycopg.types.json import Jsonb
+    expected = _store_version(store)
+    doc = dict(store)
+    doc[STORE_VERSION_KEY] = expected + 1
     with _db_conn() as conn:
+        cur = conn.execute(
+            "UPDATE academy_store SET doc = %s, updated_at = now() "
+            "WHERE id = 1 AND COALESCE((doc->>'_version')::bigint, 0) = %s",
+            (Jsonb(doc), expected))
+        if cur.rowcount == 1:
+            store[STORE_VERSION_KEY] = expected + 1
+            return
+        exists = conn.execute(
+            "SELECT 1 FROM academy_store WHERE id = 1").fetchone()
+        if exists is None and expected == 0:
+            conn.execute(
+                "INSERT INTO academy_store (id, doc, updated_at) "
+                "VALUES (1, %s, now())", (Jsonb(doc),))
+            store[STORE_VERSION_KEY] = expected + 1
+            return
+    raise StoreConflictError(
+        "store changed since it was loaded (expected version %d)" % expected)
+
+def _save_store_file(store):
+    """File-mode save with the same optimistic version check as the
+    database path, so a stale in-memory copy can never overwrite newer
+    records in local/test runs either."""
+    expected = _store_version(store)
+    with _FILE_LOCK:
+        current_version = None
+        if os.path.exists(DATA_FILE):
+            try:
+                with open(DATA_FILE, "r") as f:
+                    current = json.load(f)
+                if isinstance(current, dict):
+                    current_version = _store_version(current)
+            except (json.JSONDecodeError, OSError):
+                current_version = None
+        if current_version is not None and current_version != expected:
+            raise StoreConflictError(
+                "store changed since it was loaded (expected version %d, "
+                "file holds %d)" % (expected, current_version))
+        store[STORE_VERSION_KEY] = expected + 1
+        os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
+        with open(DATA_FILE, "w") as f:
+            json.dump(store, f, indent=2)
+
+def _store_transaction_db(mutator):
+    """One load-modify-save cycle inside a single PostgreSQL transaction
+    that holds the store row with SELECT ... FOR UPDATE, so concurrent
+    payment-critical writers queue instead of overwriting each other.
+    The version counter still increments on every committed cycle."""
+    from psycopg.types.json import Jsonb
+    conn = _db_conn()
+    try:
+        row = conn.execute(
+            "SELECT doc FROM academy_store WHERE id = 1 FOR UPDATE").fetchone()
+        if row is None:
+            store = {"students": [], "enrollments": [], "bookings": [], "licenses": []}
+        else:
+            doc = row[0]
+            store = json.loads(doc) if isinstance(doc, str) else dict(doc)
+            for key in ("students", "enrollments", "bookings", "licenses"):
+                store.setdefault(key, [])
+        store.setdefault(STORE_VERSION_KEY, 0)
+        result = mutator(store)
+        store[STORE_VERSION_KEY] = _store_version(store) + 1
         conn.execute(
             "INSERT INTO academy_store (id, doc, updated_at) VALUES (1, %s, now()) "
             "ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc, updated_at = now()",
             (Jsonb(store),))
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+def store_transaction(mutator, attempts=8):
+    """Run a payment-critical load-modify-save cycle (webhook processing,
+    payment reconciliation, enrollment creation) as one locked,
+    version-checked unit. mutator(store) mutates the store and returns
+    the value this function returns. If another writer commits first,
+    the whole cycle retries against a freshly loaded store rather than
+    overwriting their change. In database mode the cycle runs inside a
+    SELECT ... FOR UPDATE transaction; in file mode an in-process lock
+    plus the version check in save_store provide the same guarantee."""
+    last_error = None
+    for _ in range(attempts):
+        try:
+            if DATABASE_URL:
+                return _store_transaction_db(mutator)
+            with _FILE_LOCK:
+                store = load_store()
+                result = mutator(store)
+                save_store(store)
+                return result
+        except Exception as exc:
+            if not _is_version_race(exc):
+                raise
+            last_error = exc
+    raise last_error
 
 def load_store():
-    empty = {"students": [], "enrollments": [], "bookings": [], "licenses": []}
+    empty = {"students": [], "enrollments": [], "bookings": [], "licenses": [],
+             STORE_VERSION_KEY: 0}
     if DATABASE_URL:
         # A database read failure must surface, never silently serve an
         # empty store as if the records had vanished.
@@ -445,9 +607,7 @@ def save_store(store):
     if DATABASE_URL:
         _save_store_db(store)
         return
-    os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
-    with open(DATA_FILE, "w") as f:
-        json.dump(store, f, indent=2)
+    _save_store_file(store)
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
@@ -608,44 +768,57 @@ def enroll(cid):
     if payment_settings()["mode"] in ("test", "live"):
         # Pending enrollment first; access activates ONLY when Stripe's
         # signature-verified webhook confirms payment (see stripe_webhook).
-        student = next((s for s in store["students"] if s["email"] == email), None)
-        if not student:
-            student = {"id": new_id("STU"), "name": name, "email": email, "created_at": now_iso()}
-            store["students"].append(student)
+        # The record is created in one locked store transaction and the
+        # checkout session id attached in a second one, so the Stripe API
+        # call in between never holds the store lock.
         charge_cents = TEST_CHARGE_CENTS if TEST_CHARGE_CENTS else int(course["price"]) * 100
         product_name = course["name"] + (" — TEST CHARGE" if TEST_CHARGE_CENTS else "")
-        pending = {
-            "id": new_id("ENR"), "student_id": student["id"], "course_id": cid,
-            "status": "PENDING_PAYMENT", "modules_done": [], "quiz_score": None,
-            "cert_code": None, "created_at": now_iso(), "completed_at": None, "skills": None,
-            "policy_version": POLICY_VERSION, "policy_accepted_at": now_iso(),
-            "payment_status": "pending",
-            "expected_amount_cents": charge_cents,
-        }
-        store["enrollments"].append(pending)
-        save_store(store)
-        session["student_id"] = student["id"]
+        created = {}
+
+        def _create_pending(s):
+            student = next((x for x in s["students"] if x["email"] == email), None)
+            if not student:
+                student = {"id": new_id("STU"), "name": name, "email": email,
+                           "created_at": now_iso()}
+                s["students"].append(student)
+            pending = {
+                "id": new_id("ENR"), "student_id": student["id"], "course_id": cid,
+                "status": "PENDING_PAYMENT", "modules_done": [], "quiz_score": None,
+                "cert_code": None, "created_at": now_iso(), "completed_at": None,
+                "skills": None,
+                "policy_version": POLICY_VERSION, "policy_accepted_at": now_iso(),
+                "payment_status": "pending",
+                "expected_amount_cents": charge_cents,
+            }
+            s["enrollments"].append(pending)
+            created["student_id"] = student["id"]
+            created["enrollment_id"] = pending["id"]
+
+        store_transaction(_create_pending)
+        session["student_id"] = created["student_id"]
         try:
             stripe = _stripe()
-            checkout = stripe.checkout.Session.create(
+            checkout = _stripe_to_plain(stripe.checkout.Session.create(
                 mode="payment",
                 line_items=[{"price_data": {
                     "currency": "usd",
                     "product_data": {"name": product_name},
                     "unit_amount": charge_cents,
                 }, "quantity": 1}],
-                metadata={"enrollment_id": pending["id"], "course_id": cid},
+                metadata={"enrollment_id": created["enrollment_id"], "course_id": cid},
                 success_url=request.host_url.rstrip("/") + "/billing/success",
                 cancel_url=request.host_url.rstrip("/") + "/billing/cancel",
-            )
+            ))
         except Exception:
             flash("Payment is temporarily unavailable — please call (502) 835-8535 and we will take care of you.")
             return redirect(url_for("course_detail", cid=cid))
-        store = load_store()
-        p = find_enrollment(store, pending["id"])
-        if p is not None:
-            p["stripe_session_id"] = checkout["id"]
-            save_store(store)
+
+        def _attach_session(s):
+            p = find_enrollment(s, created["enrollment_id"])
+            if p is not None:
+                p["stripe_session_id"] = checkout["id"]
+
+        store_transaction(_attach_session)
         return redirect(checkout["url"], code=303)
     student = next((s for s in store["students"] if s["email"] == email), None)
     if not student:
@@ -887,9 +1060,9 @@ def billing_success():
     # break the page — the webhook remains the primary path.
     try:
         if session.get("student_id") and payment_settings()["mode"] in ("test", "live"):
-            store = load_store()
-            reconcile_pending_payments(store, student_id=session["student_id"])
-            save_store(store)
+            store_transaction(
+                lambda store: reconcile_pending_payments(
+                    store, student_id=session["student_id"]))
     except Exception:
         pass
     return render_template("billing.html", state="success")
@@ -931,7 +1104,11 @@ def _activate_paid_enrollment(store, e, obj):
     """Apply a verified paid checkout to its enrollment. Only ever called
     after _activation_blocker passes, and only on PENDING_PAYMENT
     enrollments, so replays and reconciles can never double-assign a
-    license or re-activate a settled enrollment."""
+    license or re-activate a settled enrollment. The status is re-checked
+    here as a hard guard: activating an already-settled enrollment is a
+    no-op and returns False."""
+    if e.get("status") != "PENDING_PAYMENT":
+        return False
     course = find_course(e["course_id"])
     e["status"] = "ENROLLED"
     e["payment_status"] = "paid"
@@ -942,6 +1119,7 @@ def _activate_paid_enrollment(store, e, obj):
     e["stripe_payment_intent"] = obj.get("payment_intent")
     e["paid_at"] = now_iso()
     e["amount_paid"] = obj.get("amount_total")
+    return True
 
 
 def reconcile_pending_payments(store, student_id=None):
@@ -962,7 +1140,7 @@ def reconcile_pending_payments(store, student_id=None):
         if student_id and e.get("student_id") != student_id:
             continue
         try:
-            obj = stripe.checkout.Session.retrieve(e["stripe_session_id"])
+            obj = _stripe_to_plain(stripe.checkout.Session.retrieve(e["stripe_session_id"]))
         except Exception as exc:
             counts["errors"] += 1
             _webhook_log(store, "reconcile_error",
@@ -971,10 +1149,12 @@ def reconcile_pending_payments(store, student_id=None):
         course = find_course(e["course_id"])
         blocker = _activation_blocker(e, course, obj)
         if blocker is None:
-            _activate_paid_enrollment(store, e, obj)
-            counts["recovered"] += 1
-            _webhook_log(store, "reconciled",
-                         "%s activated from Stripe session %s" % (e["id"], obj.get("id")))
+            if _activate_paid_enrollment(store, e, obj):
+                counts["recovered"] += 1
+                _webhook_log(store, "reconciled",
+                             "%s activated from Stripe session %s" % (e["id"], obj.get("id")))
+            else:
+                counts["still_pending"] += 1
         elif obj.get("payment_status") == "paid":
             counts["errors"] += 1
             _webhook_log(store, "reconcile_blocked", "%s: %s" % (e["id"], blocker))
@@ -992,9 +1172,13 @@ def stripe_webhook():
         return "payments disabled", 404
     try:
         stripe = _stripe()
-        event = stripe.Webhook.construct_event(
+        # Normalize at the boundary: construct_event returns a Stripe
+        # object, and everything below uses plain-dict access. (Treating
+        # the raw object as a dict is what produced the December 4
+        # HTTP 500s — see _stripe_to_plain.)
+        event = _stripe_to_plain(stripe.Webhook.construct_event(
             request.get_data(), request.headers.get("Stripe-Signature", ""),
-            _pay["webhook_secret"])
+            _pay["webhook_secret"]))
     except Exception:
         try:
             _store = load_store()
@@ -1004,39 +1188,47 @@ def stripe_webhook():
         except Exception:
             pass
         return "invalid signature", 400
-    store = load_store()
-    seen = store.setdefault("stripe_events", [])
-    if event["id"] in seen:
-        return "already processed", 200
-    etype = event["type"]
-    obj = event["data"]["object"]
-    if etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
-        eid = (obj.get("metadata") or {}).get("enrollment_id")
-        e = find_enrollment(store, eid) if eid else None
-        course = find_course(e["course_id"]) if e else None
-        blocker = _activation_blocker(e, course, obj)
-        if blocker is not None:
-            # Do NOT mark the event processed and do NOT answer 200: a
-            # failed verification must stay visible and retryable instead
-            # of leaving the enrollment silently pending forever.
-            _webhook_log(store, "verification_failed",
-                         "%s (%s): %s" % (event["id"], etype, blocker))
-            save_store(store)
-            return "payment verification failed: " + blocker, 400
-        if e.get("status") == "PENDING_PAYMENT":
-            _activate_paid_enrollment(store, e, obj)
-            _webhook_log(store, "activated",
-                         "%s activated by %s (event %s)" % (e["id"], etype, event["id"]))
-    elif etype in ("charge.refunded", "charge.dispute.created"):
-        pi = obj.get("payment_intent")
-        for e in store["enrollments"]:
-            if e.get("stripe_payment_intent") == pi and pi:
-                e["payment_status"] = "refunded" if etype == "charge.refunded" else "disputed"
-                e["status"] = "REFUNDED" if etype == "charge.refunded" else e["status"]
-                _webhook_log(store, etype, "%s marked %s" % (e["id"], e["payment_status"]))
-    seen.append(event["id"])
-    save_store(store)
-    return "ok", 200
+
+    def _process(store):
+        """Apply one verified event to the store. Runs inside
+        store_transaction, so the seen-check, the activation and the
+        event-id record commit atomically: a duplicate delivery racing
+        this one is serialized and lands on the 'already processed'
+        branch instead of double-applying."""
+        seen = store.setdefault("stripe_events", [])
+        if event["id"] in seen:
+            return "already processed", 200
+        etype = event["type"]
+        obj = event["data"]["object"]
+        if etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+            eid = (obj.get("metadata") or {}).get("enrollment_id")
+            e = find_enrollment(store, eid) if eid else None
+            course = find_course(e["course_id"]) if e else None
+            blocker = _activation_blocker(e, course, obj)
+            if blocker is not None:
+                # Do NOT mark the event processed and do NOT answer 200: a
+                # failed verification must stay visible and retryable instead
+                # of leaving the enrollment silently pending forever. (The
+                # transaction still saves — the log entry above is the record.)
+                _webhook_log(store, "verification_failed",
+                             "%s (%s): %s" % (event["id"], etype, blocker))
+                return "payment verification failed: " + blocker, 400
+            if e.get("status") == "PENDING_PAYMENT":
+                _activate_paid_enrollment(store, e, obj)
+                _webhook_log(store, "activated",
+                             "%s activated by %s (event %s)" % (e["id"], etype, event["id"]))
+        elif etype in ("charge.refunded", "charge.dispute.created"):
+            pi = obj.get("payment_intent")
+            for e in store["enrollments"]:
+                if e.get("stripe_payment_intent") == pi and pi:
+                    e["payment_status"] = "refunded" if etype == "charge.refunded" else "disputed"
+                    e["status"] = "REFUNDED" if etype == "charge.refunded" else e["status"]
+                    _webhook_log(store, etype, "%s marked %s" % (e["id"], e["payment_status"]))
+        seen.append(event["id"])
+        return "ok", 200
+
+    body, status = store_transaction(_process)
+    return body, status
 
 @app.route("/manifest.webmanifest")
 def pwa_manifest():
@@ -1177,8 +1369,8 @@ def instructor_payments():
             save_store(store)
             flash("Saved webhook signing secret removed. The environment secret (if any) is in effect.")
         elif action == "reconcile":
-            counts = reconcile_pending_payments(store)
-            save_store(store)
+            counts = store_transaction(
+                lambda s: reconcile_pending_payments(s))
             flash("Reconciled with Stripe: %d payment(s) recovered and activated, "
                   "%d still pending, %d could not be verified."
                   % (counts["recovered"], counts["still_pending"], counts["errors"]))
