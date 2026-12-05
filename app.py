@@ -359,20 +359,61 @@ def course_questions(course):
     return cc["questions"] if cc else []
 
 # -----------------------------
-# Storage (development JSON)
+# Storage
 # -----------------------------
+# Production storage is Render PostgreSQL whenever DATABASE_URL is set:
+# the whole store lives as one JSONB document in a single-row table and
+# every save is a single atomic upsert, so deploys and restarts can never
+# erase it and simultaneous writes can never tear it. (December 4, 2026:
+# the old JSON file lived on Render's temporary disk and the 8:41 PM deploy
+# wiped a night of test enrollments and saved settings — see
+# recovery-2026-12-04/data-loss-assessment.md.) Without DATABASE_URL the
+# local JSON file is used, as before, for development and the test suite.
 
 DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "academy.json")
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+
+def _db_conn():
+    import psycopg  # lazy: only needed when DATABASE_URL is set
+    conn = psycopg.connect(DATABASE_URL)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS academy_store ("
+        "id integer PRIMARY KEY, doc jsonb NOT NULL, "
+        "updated_at timestamptz NOT NULL DEFAULT now())")
+    return conn
+
+def _load_store_db():
+    with _db_conn() as conn:
+        row = conn.execute("SELECT doc FROM academy_store WHERE id = 1").fetchone()
+    if row is None:
+        return None
+    doc = row[0]
+    return json.loads(doc) if isinstance(doc, str) else doc
+
+def _save_store_db(store):
+    from psycopg.types.json import Jsonb
+    with _db_conn() as conn:
+        conn.execute(
+            "INSERT INTO academy_store (id, doc, updated_at) VALUES (1, %s, now()) "
+            "ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc, updated_at = now()",
+            (Jsonb(store),))
 
 def load_store():
     empty = {"students": [], "enrollments": [], "bookings": [], "licenses": []}
-    if not os.path.exists(DATA_FILE):
-        return empty
-    try:
-        with open(DATA_FILE, "r") as f:
-            store = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return empty
+    if DATABASE_URL:
+        # A database read failure must surface, never silently serve an
+        # empty store as if the records had vanished.
+        store = _load_store_db()
+        if store is None:
+            return empty
+    else:
+        if not os.path.exists(DATA_FILE):
+            return empty
+        try:
+            with open(DATA_FILE, "r") as f:
+                store = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return empty
     for key, val in empty.items():
         store.setdefault(key, val)
     return store
@@ -401,6 +442,9 @@ def license_of(store, enrollment):
     return None
 
 def save_store(store):
+    if DATABASE_URL:
+        _save_store_db(store)
+        return
     os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
     with open(DATA_FILE, "w") as f:
         json.dump(store, f, indent=2)
@@ -454,9 +498,45 @@ def seed_if_empty():
             "added_at": ts, "assigned_to": None, "assigned_at": None})
     save_store(store)
 
-# Seed the demo board on hosted demos (ephemeral disk) and locally on first run.
-if os.environ.get("ACADEMY_SEED_DEMO") == "1" or not os.path.exists(DATA_FILE):
+def migrate_enr_3522cf():
+    """One-time, evidence-based restoration of the December 4, 2026 test
+    enrollment ENR-3522CF, whose record was wiped by that night's 8:41 PM
+    deploy (recovery-2026-12-04/data-loss-assessment.md). Every field is
+    sourced from Stripe's own checkout.session.completed event
+    evt_1Uj87qKGMoFNDkFfZvqi3FWO and the instructor-dashboard capture of
+    December 4, 2026 — nothing is invented, and the status stays
+    PENDING_PAYMENT, which is its true state: Stripe recorded the payment
+    as paid, but activation never completed. Runs only when
+    ACADEMY_MIGRATE_ENR_3522CF=1 and the record is absent; the flag is
+    removed from the environment after the storage cutover deploy."""
+    if os.environ.get("ACADEMY_MIGRATE_ENR_3522CF") != "1":
+        return
+    store = load_store()
+    if find_enrollment(store, "ENR-3522CF"):
+        return
+    ts = "2026-12-05T01:50:58+00:00"  # Stripe event time: Dec 4, 2026, 8:50:58 PM ET
+    student = {"id": new_id("STU"), "name": "derrick dennis",
+               "email": "derrick.dennis@kw.com", "created_at": ts}
+    enrollment = {
+        "id": "ENR-3522CF", "student_id": student["id"], "course_id": "bls",
+        "status": "PENDING_PAYMENT", "modules_done": [], "quiz_score": None,
+        "cert_code": None, "created_at": ts, "completed_at": None, "skills": None,
+        "policy_version": POLICY_VERSION, "policy_accepted_at": ts,
+        "payment_status": "pending", "expected_amount_cents": 17300,
+        "stripe_session_id": "cs_test_a0xEK8zuAVX73cVYa7k7bZFVbePuQpS7eDCs9PAM7I8zeUqpjh65tO7olS",
+        "stripe_payment_intent": "pi_3Uj87oKGMoFNDkFf0fDphQzz",
+        "migrated_from_stripe_event": "evt_1Uj87qKGMoFNDkFfZvqi3FWO",
+    }
+    store["students"].append(student)
+    store["enrollments"].append(enrollment)
+    save_store(store)
+
+# Seed the demo board on hosted demos and locally on first run. With
+# PostgreSQL storage, seed_if_empty checks the database and no-ops when
+# records already exist.
+if os.environ.get("ACADEMY_SEED_DEMO") == "1" or DATABASE_URL or not os.path.exists(DATA_FILE):
     seed_if_empty()
+migrate_enr_3522cf()
 
 STATUS_LABELS = {
     "ENROLLED": "Enrolled — ready to learn",
