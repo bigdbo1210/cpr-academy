@@ -137,6 +137,26 @@ class _Session:
             "%r — the scenario must patch it (see scenario_reconcile)"
             % (session_id,))
 
+    expired_ids = []
+
+    @staticmethod
+    def expire(session_id):
+        """Mirror of the real Session.expire: only an OPEN session can be
+        expired; expiring anything else is an error, as in the real API.
+        Expired ids are recorded so scenarios can assert the close."""
+        if session_id not in _Session._by_id:
+            raise RuntimeError(
+                "fake stripe: checkout.Session.expire is not configured "
+                "for %r" % (session_id,))
+        session = _Session._by_id[session_id]
+        if session["status"] != "open":
+            raise RuntimeError(
+                "fake stripe: cannot expire session %r in status %r"
+                % (session_id, session["status"]))
+        session["status"] = "expired"
+        _Session.expired_ids.append(session_id)
+        return session
+
     @staticmethod
     def test_set(session_id, **fields):
         """Move a registered session through its lifecycle in a test."""

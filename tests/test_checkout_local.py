@@ -16,6 +16,17 @@
         .venv-test/bin/python tests/test_checkout_local.py dupsubmit
     ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
         .venv-test/bin/python tests/test_checkout_local.py reconcile_race
+    ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py lifecycle
+    ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py paidpending
+    ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py renewal
+    ACADEMY_PAYMENTS=live ACADEMY_INSTRUCTOR_PASSWORD=<pw> \
+    STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py blockedauth
+    ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py asyncfail
 
 PostgreSQL-mode verification (row locking, DB transactions, version
 conflicts against a real local PostgreSQL) is a separate script:
@@ -67,10 +78,13 @@ def capture():
         return json.load(f)
 
 
-def enroll(client, course=COURSE):
+def enroll(client, course=COURSE, email=None):
     if os.path.exists(CAPTURE):
         os.remove(CAPTURE)
-    return client.post(f"/enroll/{course}", data=FORM)
+    form = dict(FORM)
+    if email:
+        form["email"] = email
+    return client.post(f"/enroll/{course}", data=form)
 
 
 def pending_enrollment():
@@ -108,6 +122,15 @@ def scenario_off():
     check("off: enrollment created with payment not_required",
           bool(enr) and enr[-1]["payment_status"] == "not_required"
           and enr[-1]["status"] == "ENROLLED")
+    # Off-mode parity (Priority 1): the full-lifecycle block applies with
+    # payments off too — a re-submit creates no second enrollment.
+    resp = enroll(client)
+    store = academy.load_store()
+    enr = [e for e in store["enrollments"] if e["course_id"] == COURSE]
+    check("off: re-submit blocked — already have the course, still one enrollment",
+          resp.status_code == 302 and "/my" in resp.headers.get("Location", "")
+          and len(enr) == 1 and capture() is None,
+          f"enrollments={len(enr)}")
 
 
 def scenario_live():
@@ -141,7 +164,9 @@ def scenario_live():
           and e["status"] == "ENROLLED", f"status={e['status']} pay={e['payment_status']}")
     # Amount-mismatch webhook is rejected with a 400 (so Stripe keeps
     # retrying and the failure stays visible) and does NOT activate.
-    enroll(client)
+    # (A second STUDENT: the first student's re-submission is now blocked
+    # by full-lifecycle duplicate protection — see scenario_lifecycle.)
+    enroll(client, email="test2@student.example")
     pend2 = pending_enrollment()
     r = post_webhook(client, pend2["id"], 9999, "evt_live_bad")
     store = academy.load_store()
@@ -216,8 +241,9 @@ def scenario_reconcile():
           and e["status"] == "ENROLLED",
           f"status={e['status']} pay={e['payment_status']}")
     # 2) The instructor Payments & Billing "reconcile" action recovers a
-    #    different pending enrollment.
-    enroll(client)
+    #    different pending enrollment (a second student — the first
+    #    student's re-submission is blocked by duplicate protection).
+    enroll(client, email="test2@student.example")
     pend2 = pending_enrollment()
     holder["eid"] = pend2["id"]
     pw = os.environ.get("ACADEMY_INSTRUCTOR_PASSWORD", "")
@@ -293,7 +319,7 @@ def scenario_stripeobj():
                          "course_id": COURSE}})
 
     fake_stripe.checkout.Session.retrieve = staticmethod(fake_retrieve)
-    enroll(client)
+    enroll(client, email="test2@student.example")
     pend2 = pending_enrollment()
     holder["eid"] = pend2["id"]
     r = client.get("/billing/success")
@@ -357,8 +383,10 @@ def scenario_duplicate():
           and len(_assigned_licenses(store, pend["id"])) == 1)
     # Corrected redelivery after a 400: wrong amount first (rejected, not
     # marked processed), then the same event id with the right amount.
+    # (A second student — the first student's re-submission is blocked by
+    # full-lifecycle duplicate protection; see scenario_lifecycle.)
     _add_license("LIC-TEST-DUP-2", "bls")
-    enroll(client, "bls")
+    enroll(client, "bls", email="test2@student.example")
     pend2 = pending_enrollment()
     r = post_webhook(client, pend2["id"], 9999, "evt_dup_3", course="bls")
     store = academy.load_store()
@@ -607,10 +635,385 @@ def scenario_reconcile_race():
           f"licenses={len(_assigned_licenses(store, pend['id']))}")
 
 
+def post_event(client, event):
+    return client.post("/webhooks/stripe", data=json.dumps(event),
+                       content_type="application/json",
+                       headers={"Stripe-Signature": "t=1,v1=fake"})
+
+
+def _set_enrollment(eid, **fields):
+    store = academy.load_store()
+    e = academy.find_enrollment(store, eid)
+    e.update(fields)
+    academy.save_store(store)
+    return e
+
+
+def _my_enrollments(email=None, course=COURSE):
+    store = academy.load_store()
+    out = [e for e in store["enrollments"] if e["course_id"] == course]
+    if email:
+        stu = next((s for s in store["students"] if s["email"] == email), None)
+        out = [e for e in out if stu and e["student_id"] == stu["id"]]
+    return out
+
+
+def scenario_lifecycle():
+    """Full-lifecycle duplicate prevention (Priority 1): once a student
+    has PAID for a course, re-submitting the enrollment form — at the
+    paid, completed, or credential-issued stage — redirects to My
+    Courses with the already-have message and creates NO enrollment and
+    NO checkout session. This is the exact failure of the December 4,
+    2026 browser test (ENR-205777)."""
+    import stripe as fake_stripe
+    client = academy.app.test_client()
+    enroll(client)
+    pend = pending_enrollment()
+    post_webhook(client, pend["id"], 8300, "evt_life_pay")
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("lifecycle: setup — enrollment paid and ENROLLED",
+          e["status"] == "ENROLLED")
+    for stage in ("ENROLLED", "COMPLETE", "ECARD_ISSUED"):
+        _set_enrollment(pend["id"], status=stage)
+        sessions_before = fake_stripe.checkout.Session.sessions_created
+        r = enroll(client)
+        mine = _my_enrollments(email=FORM["email"])
+        check(f"lifecycle: re-submit at {stage} redirects to My Courses",
+              r.status_code == 302 and "/my" in r.headers.get("Location", ""),
+              f"got {r.status_code} -> {r.headers.get('Location')}")
+        check(f"lifecycle: re-submit at {stage} creates no enrollment, no checkout",
+              len(mine) == 1
+              and fake_stripe.checkout.Session.sessions_created == sessions_before,
+              f"enrollments={len(mine)} "
+              f"sessions={fake_stripe.checkout.Session.sessions_created}")
+    page = client.get("/my").get_data(as_text=True)
+    check("lifecycle: My Courses shows the already-have message",
+          "You already have" in page)
+
+
+def scenario_paidpending():
+    """QA priority rule: a paid enrollment supersedes an abandoned
+    pending one for the same student+course. The abandoned enrollment's
+    still-open Checkout Session is expired so it can never activate,
+    while its record and audit history are preserved."""
+    import stripe as fake_stripe
+    client = academy.app.test_client()
+    enroll(client)
+    pend = pending_enrollment()
+    sid = pend["stripe_session_id"]
+    store = academy.load_store()
+    store["enrollments"].append({
+        "id": "ENR-PAID-WINS", "student_id": pend["student_id"], "course_id": COURSE,
+        "status": "ENROLLED", "modules_done": [], "quiz_score": None, "cert_code": None,
+        "created_at": academy.now_iso(), "completed_at": None, "skills": None,
+        "policy_version": academy.POLICY_VERSION,
+        "policy_accepted_at": academy.now_iso(),
+        "payment_status": "paid", "stripe_payment_intent": "pi_test_paid_wins"})
+    academy.save_store(store)
+    sessions_before = fake_stripe.checkout.Session.sessions_created
+    r = enroll(client)
+    mine = _my_enrollments(email=FORM["email"])
+    store = academy.load_store()
+    abandoned = academy.find_enrollment(store, pend["id"])
+    check("paidpending: submit redirects to My Courses (already have it)",
+          r.status_code == 302 and "/my" in r.headers.get("Location", ""))
+    check("paidpending: no new enrollment and no new checkout session",
+          len(mine) == 2
+          and fake_stripe.checkout.Session.sessions_created == sessions_before,
+          f"enrollments={len(mine)}")
+    sess = fake_stripe.checkout.Session.retrieve(sid)
+    check("paidpending: abandoned session expired at Stripe",
+          sess["status"] == "expired"
+          and sid in fake_stripe.checkout.Session.expired_ids)
+    check("paidpending: abandoned record preserved and stamped, still pending",
+          abandoned is not None and abandoned["status"] == "PENDING_PAYMENT"
+          and bool(abandoned.get("abandoned_session_closed_at")),
+          f"stamp={abandoned and abandoned.get('abandoned_session_closed_at')}")
+
+
+def scenario_renewal():
+    """Renew / Recertify (Priority 1): eligibility comes only from the
+    credential expiration date verified on the record; the window opens
+    90 days before it. A renewal creates ONE enrollment linked via
+    renewal_of, never auto-charges, and repeat requests resume the same
+    pending renewal instead of minting a duplicate payable session."""
+    import datetime as dt
+    import stripe as fake_stripe
+    today = dt.datetime.now(academy.LOCAL_TZ).date()
+
+    def seed(email, status, expires):
+        store = academy.load_store()
+        stu = {"id": "STU-" + email.split("@")[0].upper(), "name": "Renew Tester",
+               "email": email, "created_at": academy.now_iso()}
+        store["students"].append(stu)
+        e = {"id": "ENR-SEED-" + email.split("@")[0].upper(),
+             "student_id": stu["id"], "course_id": COURSE, "status": status,
+             "modules_done": [], "quiz_score": 100, "cert_code": "DBO-SEED",
+             "created_at": academy.now_iso(), "completed_at": academy.now_iso(),
+             "skills": None, "policy_version": academy.POLICY_VERSION,
+             "policy_accepted_at": academy.now_iso(), "payment_status": "paid"}
+        if expires:
+            e["credential_expires_at"] = expires.isoformat()
+        store["enrollments"].append(e)
+        academy.save_store(store)
+        return e["id"]
+
+    inside_id = seed("inside@student.example", "ECARD_ISSUED",
+                     today + dt.timedelta(days=30))
+    outside_id = seed("outside@student.example", "COMPLETE",
+                      today + dt.timedelta(days=200))
+    nodate_id = seed("nodate@student.example", "COMPLETE", None)
+
+    def sign_in(email):
+        c = academy.app.test_client()
+        c.post("/resume", data={"email": email})
+        return c
+
+    # Inside the window: one renewal enrollment + one checkout session.
+    c = sign_in("inside@student.example")
+    r = c.post(f"/renew/{inside_id}")
+    store = academy.load_store()
+    renewals = [e for e in store["enrollments"] if e.get("renewal_of") == inside_id]
+    check("renewal: inside window creates exactly one renewal enrollment",
+          len(renewals) == 1 and renewals[0]["status"] == "PENDING_PAYMENT",
+          f"renewals={len(renewals)}")
+    check("renewal: renewal goes to checkout (never auto-charged)",
+          r.status_code == 303
+          and "checkout.stripe.com" in r.headers.get("Location", ""))
+    sessions_after_first = fake_stripe.checkout.Session.sessions_created
+    # Repeat request (the simultaneous-submit twin): resumes, no dupes.
+    r2 = c.post(f"/renew/{inside_id}")
+    store = academy.load_store()
+    renewals = [e for e in store["enrollments"] if e.get("renewal_of") == inside_id]
+    check("renewal: repeat request resumes the same pending renewal",
+          len(renewals) == 1 and r2.status_code == 303
+          and r2.headers.get("Location") == r.headers.get("Location")
+          and fake_stripe.checkout.Session.sessions_created == sessions_after_first)
+    # Pay it; a further renewal request is now 'already renewed'.
+    ren = renewals[0]
+    post_webhook(c, ren["id"], 8300, "evt_renew_pay")
+    r3 = c.post(f"/renew/{inside_id}")
+    store = academy.load_store()
+    renewals = [e for e in store["enrollments"] if e.get("renewal_of") == inside_id]
+    check("renewal: after the renewal is paid, no second renewal is created",
+          len(renewals) == 1 and r3.status_code == 302)
+    page = c.get("/my").get_data(as_text=True)
+    check("renewal: My Courses displays the credential expiration date",
+          "Credential expires:" in page)
+
+    # Outside the window: refused, nothing created.
+    c2 = sign_in("outside@student.example")
+    r = c2.post(f"/renew/{outside_id}")
+    store = academy.load_store()
+    renewals = [e for e in store["enrollments"] if e.get("renewal_of") == outside_id]
+    check("renewal: outside window creates nothing, redirects to My Courses",
+          len(renewals) == 0 and r.status_code == 302
+          and "/my" in r.headers.get("Location", ""))
+    page = c2.get("/my").get_data(as_text=True)
+    check("renewal: My Courses shows when renewal opens",
+          "Renewal opens" in page)
+
+    # No verified expiration date: directed to the instructor.
+    c3 = sign_in("nodate@student.example")
+    r = c3.post(f"/renew/{nodate_id}")
+    store = academy.load_store()
+    renewals = [e for e in store["enrollments"] if e.get("renewal_of") == nodate_id]
+    check("renewal: no verified expiry date creates nothing",
+          len(renewals) == 0 and r.status_code == 302)
+    page = c3.get("/my").get_data(as_text=True)
+    check("renewal: My Courses directs the student to the instructor",
+          "call (502) 835-8535" in page)
+
+
+def scenario_blockedauth():
+    """Refunded and disputed enrollments (Priority 1): no automatic
+    repurchase — the student is routed to the instructor. A one-time
+    instructor authorization, recorded with authorizer/reason/timestamp,
+    is consumed atomically by exactly one re-enrollment, even under a
+    racing double submit."""
+    import stripe as fake_stripe
+    import threading
+    client = academy.app.test_client()
+
+    def seed(email, status, payment_status):
+        store = academy.load_store()
+        stu = {"id": "STU-" + email.split("@")[0].upper(), "name": "Blocked Tester",
+               "email": email, "created_at": academy.now_iso()}
+        store["students"].append(stu)
+        e = {"id": "ENR-SEED-" + email.split("@")[0].upper(),
+             "student_id": stu["id"], "course_id": COURSE, "status": status,
+             "modules_done": [], "quiz_score": None, "cert_code": None,
+             "created_at": academy.now_iso(), "completed_at": None,
+             "skills": None, "policy_version": academy.POLICY_VERSION,
+             "policy_accepted_at": academy.now_iso(),
+             "payment_status": payment_status,
+             "stripe_payment_intent": "pi_seed_" + email.split("@")[0]}
+        store["enrollments"].append(e)
+        academy.save_store(store)
+        return e["id"]
+
+    refunded_id = seed("refunded@student.example", "REFUNDED", "refunded")
+    seed("disputed@student.example", "ENROLLED", "disputed")
+
+    for email in ("refunded@student.example", "disputed@student.example"):
+        sessions_before = fake_stripe.checkout.Session.sessions_created
+        r = enroll(client, email=email)
+        mine = _my_enrollments(email=email)
+        check(f"blocked: {email.split('@')[0]} submit creates no enrollment, no checkout",
+              r.status_code == 302 and "/my" in r.headers.get("Location", "")
+              and len(mine) == 1
+              and fake_stripe.checkout.Session.sessions_created == sessions_before,
+              f"enrollments={len(mine)}")
+    page = client.get("/my").get_data(as_text=True)
+    check("blocked: student is routed to the instructor",
+          "needs your instructor" in page and "Call (502) 835-8535" in page)
+
+    # Instructor authorizes a one-time re-enrollment on the refunded record.
+    pw = os.environ.get("ACADEMY_INSTRUCTOR_PASSWORD", "")
+    check("blocked: instructor password env set", bool(pw))
+    iclient = academy.app.test_client()
+    iclient.post("/instructor/login", data={"username": "ddennis", "password": pw})
+    r = iclient.post(f"/instructor/authorize-reenroll/{refunded_id}",
+                     data={"reason": "Employer is paying again"})
+    store = academy.load_store()
+    src = academy.find_enrollment(store, refunded_id)
+    auth = src.get("reenroll_authorization") or {}
+    check("blocked: authorization recorded with authorizer, reason, timestamp",
+          r.status_code == 302 and bool(auth.get("authorized_by"))
+          and bool(auth.get("at"))
+          and auth.get("reason") == "Employer is paying again"
+          and not auth.get("consumed_at"),
+          f"auth={auth}")
+
+    # Racing double submit: exactly one new enrollment spends the flag.
+    barrier = threading.Barrier(2)
+    results = {}
+
+    def racer(tag):
+        c = academy.app.test_client()
+        try:
+            barrier.wait(timeout=15)
+            results[tag] = enroll(c, email="refunded@student.example")
+        except Exception as exc:  # noqa: BLE001 — asserted below
+            results[tag] = exc
+
+    t1 = threading.Thread(target=racer, args=("a",))
+    t2 = threading.Thread(target=racer, args=("b",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=30)
+    t2.join(timeout=30)
+    store = academy.load_store()
+    src = academy.find_enrollment(store, refunded_id)
+    auth = src.get("reenroll_authorization") or {}
+    mine = _my_enrollments(email="refunded@student.example")
+    new_ones = [e for e in mine if e.get("reenrollment_authorized_from") == refunded_id]
+    check("blocked: racing submits create exactly one authorized re-enrollment",
+          len(new_ones) == 1 and len(mine) == 2,
+          f"total={len(mine)} new={len(new_ones)}")
+    check("blocked: authorization consumed exactly once, by that enrollment",
+          bool(auth.get("consumed_at"))
+          and auth.get("consumed_by") == (new_ones[0]["id"] if new_ones else None),
+          f"consumed_by={auth.get('consumed_by')}")
+    check("blocked: both racers were sent to the same single checkout",
+          getattr(results.get("a"), "status_code", None) == 303
+          and getattr(results.get("b"), "status_code", None) == 303
+          and results["a"].headers.get("Location") == results["b"].headers.get("Location"))
+    # The flag is spent: pay the re-enrollment, and the lifecycle block
+    # is back — no third enrollment.
+    post_webhook(client, new_ones[0]["id"], 8300, "evt_blocked_pay")
+    r = enroll(client, email="refunded@student.example")
+    mine = _my_enrollments(email="refunded@student.example")
+    check("blocked: after the authorized re-enrollment is paid, the block is back",
+          r.status_code == 302 and len(mine) == 2, f"total={len(mine)}")
+
+
+def scenario_asyncfail():
+    """checkout.session.async_payment_failed (Priority 1): the failure is
+    recorded on the enrollment and in the webhook activity log, the
+    student sees a clear message, retry stays on the same enrollment,
+    nothing activates and no license is assigned — and a failure
+    arriving after a verified success (out-of-order) changes nothing."""
+    client = academy.app.test_client()
+    enroll(client)
+    pend = pending_enrollment()
+    sid = pend["stripe_session_id"]
+
+    def fail_event(event_id, session_id):
+        return {"id": event_id, "type": "checkout.session.async_payment_failed",
+                "data": {"object": {
+                    "id": session_id, "payment_status": "unpaid", "currency": "usd",
+                    "amount_total": 8300, "payment_intent": "pi_test_fake",
+                    "last_payment_error": {"message": "Your card was declined."},
+                    "metadata": {"enrollment_id": pend["id"], "course_id": COURSE}}}}
+
+    r = post_event(client, fail_event("evt_fail_1", sid))
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("asyncfail: webhook answers 200 and records the failure",
+          r.status_code == 200 and e["status"] == "PENDING_PAYMENT"
+          and e["payment_status"] == "pending" and bool(e.get("payment_failed_at"))
+          and e.get("payment_failure_reason") == "Your card was declined.",
+          f"status={e['status']} reason={e.get('payment_failure_reason')}")
+    check("asyncfail: no license was assigned",
+          not [lic for lic in store["licenses"]
+               if lic.get("assigned_to") == pend["id"]])
+    log_kinds = [entry["kind"] for entry in store.get("webhook_log", [])]
+    check("asyncfail: failure appears in the webhook activity log",
+          "async_payment_failed" in log_kinds, f"kinds={log_kinds}")
+    page = client.get("/my").get_data(as_text=True)
+    check("asyncfail: student sees a clear payment-failure message",
+          "Your payment did not go through" in page)
+    first_stamp = e["payment_failed_at"]
+
+    # Duplicate delivery of the same event: acknowledged, no re-apply.
+    r = post_event(client, fail_event("evt_fail_1", sid))
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("asyncfail: duplicate event delivery is a no-op",
+          r.status_code == 200 and b"already processed" in r.data
+          and e["payment_failed_at"] == first_stamp)
+    # A second failure event (new id) for the same session: recorded once.
+    r = post_event(client, fail_event("evt_fail_2", sid))
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("asyncfail: repeat failure for the same session does not rewrite the record",
+          r.status_code == 200 and e["payment_failed_at"] == first_stamp)
+    # A failure for a superseded session id: logged, not recorded.
+    r = post_event(client, fail_event("evt_fail_3", "cs_test_superseded"))
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    kinds = [entry["kind"] for entry in store.get("webhook_log", [])]
+    check("asyncfail: failure for a superseded session is logged, not recorded",
+          r.status_code == 200 and e["payment_failed_at"] == first_stamp
+          and "async_payment_failed_stale" in kinds, f"kinds={kinds}")
+    # Retry still works on the same enrollment: resubmit resumes checkout.
+    r = enroll(client)
+    mine = _my_enrollments(email=FORM["email"])
+    check("asyncfail: retry resumes the SAME enrollment and session",
+          len(mine) == 1 and r.status_code == 303
+          and r.headers.get("Location", "").endswith(sid))
+    # Out-of-order: success lands, THEN the failure event arrives.
+    post_webhook(client, pend["id"], 8300, "evt_fail_success")
+    r = post_event(client, fail_event("evt_fail_4", sid))
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    kinds = [entry["kind"] for entry in store.get("webhook_log", [])]
+    check("asyncfail: failure after a verified success changes nothing",
+          r.status_code == 200 and e["payment_status"] == "paid"
+          and e["status"] == "ENROLLED"
+          and "async_payment_failed_after_settlement" in kinds,
+          f"status={e['status']} pay={e['payment_status']}")
+
+
 SCENARIOS = {"off": scenario_off, "live": scenario_live, "testcharge": scenario_testcharge,
              "reconcile": scenario_reconcile, "stripeobj": scenario_stripeobj,
              "duplicate": scenario_duplicate, "concurrent": scenario_concurrent,
-             "dupsubmit": scenario_dupsubmit, "reconcile_race": scenario_reconcile_race}
+             "dupsubmit": scenario_dupsubmit, "reconcile_race": scenario_reconcile_race,
+             "lifecycle": scenario_lifecycle, "paidpending": scenario_paidpending,
+             "renewal": scenario_renewal, "blockedauth": scenario_blockedauth,
+             "asyncfail": scenario_asyncfail}
 
 if __name__ == "__main__":
     name = sys.argv[1]

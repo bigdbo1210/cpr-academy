@@ -24,7 +24,10 @@ Checks, all against academy_store's single-row JSONB document:
      version unchanged;
   6. store_transaction retries after a version conflict and succeeds;
   7. duplicate webhook delivery + duplicate license protection hold in
-     DB mode, and reconcile is idempotent in DB mode.
+     DB mode, and reconcile is idempotent in DB mode;
+  8. Priority 1 lifecycle rules hold in DB mode: concurrent duplicate
+     enrollment submissions mint exactly one enrollment, and a
+     re-submission after payment is blocked (no second enrollment).
 """
 import json
 import os
@@ -344,6 +347,68 @@ def main():
               counts1["recovered"] == 1 and counts2["recovered"] == 0
               and e2["payment_status"] == "paid" and e2["status"] == "ENROLLED",
               f"counts1={counts1} counts2={counts2}")
+
+        # -- 8) Priority 1 lifecycle rules in DB mode -----------------
+        # Concurrent duplicate submissions for a fresh student+course
+        # produce exactly ONE pending enrollment under PostgreSQL.
+        barrier3 = threading.Barrier(2)
+        outcomes = {}
+
+        def dup_enroll(tag):
+            c = academy.app.test_client()
+            try:
+                barrier3.wait(timeout=15)
+                outcomes[tag] = c.post("/enroll/first-aid", data={
+                    "name": "PG Dup", "email": "pgdup@student.example",
+                    "ack": "yes"}).status_code
+            except Exception as exc:  # noqa: BLE001
+                outcomes[tag] = exc
+
+        ta = threading.Thread(target=dup_enroll, args=("a",))
+        tb = threading.Thread(target=dup_enroll, args=("b",))
+        ta.start()
+        tb.start()
+        ta.join(timeout=30)
+        tb.join(timeout=30)
+        store = academy.load_store()
+        pgdup = next(s for s in store["students"]
+                     if s["email"] == "pgdup@student.example")
+        dup_rows = [e for e in store["enrollments"]
+                    if e["course_id"] == "first-aid"
+                    and e["student_id"] == pgdup["id"]]
+        check("db: concurrent duplicate submissions create exactly one enrollment",
+              outcomes.get("a") == 303 and outcomes.get("b") == 303
+              and len(dup_rows) == 1,
+              f"outcomes={ {k: (v if isinstance(v, int) else type(v).__name__) for k, v in outcomes.items()} } "
+              f"enrollments={len(dup_rows)}")
+        # Activate it through the webhook, then resubmit the form: the
+        # full-lifecycle block must hold in DB mode too — no second
+        # enrollment, redirect to My Courses.
+        target = dup_rows[0]
+        paid_event = {
+            "id": "evt_pg_lifecycle", "type": "checkout.session.completed",
+            "data": {"object": {
+                "id": target["stripe_session_id"], "payment_status": "paid",
+                "currency": "usd", "amount_total": 10700,
+                "payment_intent": "pi_pg_fake",
+                "metadata": {"enrollment_id": target["id"],
+                             "course_id": "first-aid"}}}}
+        r = client.post("/webhooks/stripe", data=json.dumps(paid_event),
+                        content_type="application/json",
+                        headers={"Stripe-Signature": "t=1,v1=fake"})
+        resp = client.post("/enroll/first-aid", data={
+            "name": "PG Dup", "email": "pgdup@student.example", "ack": "yes"})
+        store = academy.load_store()
+        dup_rows = [e for e in store["enrollments"]
+                    if e["course_id"] == "first-aid"
+                    and e["student_id"] == pgdup["id"]]
+        e = academy.find_enrollment(store, target["id"])
+        check("db: re-submit after payment creates no second enrollment",
+              r.status_code == 200 and resp.status_code == 302
+              and len(dup_rows) == 1
+              and e["payment_status"] == "paid" and e["status"] == "ENROLLED",
+              f"webhook={r.status_code} resubmit={resp.status_code} "
+              f"enrollments={len(dup_rows)}")
 
         if FAILURES:
             print(f"RESULT: {len(FAILURES)} FAILURE(S): {FAILURES}")

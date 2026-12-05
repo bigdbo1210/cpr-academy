@@ -724,6 +724,100 @@ def current_student(store):
     return None
 
 # -----------------------------
+# Enrollment lifecycle classification (Phase 2 Priority 1)
+# -----------------------------
+# Duplicate protection covers the WHOLE enrollment lifecycle, not just
+# the pending window: a student who already paid for a course must never
+# be offered a second payable checkout for it. (The December 4, 2026
+# browser test proved the pending-only check let a student who had
+# completed Heartsaver First Aid create a second enrollment and a fresh
+# $107 checkout.) Re-entry happens only through the explicit paths: the
+# Renew / Recertify action (renewal window, below) or a one-time
+# instructor authorization recorded on the enrollment.
+
+PAID_ENROLLMENT_STATUSES = (
+    "ENROLLED", "LEARNING", "AWAITING_LICENSE", "LICENSE_ASSIGNED",
+    "ONLINE_COMPLETE", "SKILLS_BOOKED", "COMPLETION_SUBMITTED", "VERIFIED",
+    "SKILLS_PASSED", "COMPLETE", "ECARD_ISSUED",
+)
+TERMINAL_ENROLLMENT_STATUSES = ("COMPLETE", "ECARD_ISSUED", "SKILLS_PASSED")
+RENEWAL_WINDOW_DAYS = 90
+
+
+def _is_blocked_enrollment(e):
+    """A refunded or disputed enrollment: no automatic repurchase, ever.
+    The dispute webhook keeps the enrollment's status but flags
+    payment_status, so both signals count."""
+    return (e.get("status") == "REFUNDED"
+            or e.get("payment_status") in ("refunded", "disputed"))
+
+
+def _classify_student_course(store, student_id, cid):
+    """Group one student's enrollments for one course into the buckets
+    the enroll / renew decision tree branches on."""
+    mine = [e for e in store["enrollments"]
+            if e["student_id"] == student_id and e["course_id"] == cid]
+    return {
+        "paid": [e for e in mine
+                 if e["status"] in PAID_ENROLLMENT_STATUSES
+                 and not _is_blocked_enrollment(e)],
+        "pending": [e for e in mine if e["status"] == "PENDING_PAYMENT"],
+        "blocked": [e for e in mine if _is_blocked_enrollment(e)],
+        "authorized": [e for e in mine
+                       if (e.get("reenroll_authorization") or {}).get("at")
+                       and not (e.get("reenroll_authorization") or {}).get("consumed_at")],
+    }
+
+
+def credential_expiry(e):
+    """The credential expiration date VERIFIED on the student's record
+    (credential_expires_at, recorded by the instructor), or None.
+    Validity periods are per-credential and are never assumed — when no
+    verified date is on file, renewal eligibility cannot be computed and
+    the student is directed to the instructor."""
+    raw = (e or {}).get("credential_expires_at")
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(str(raw)).date()
+    except ValueError:
+        return None
+
+
+def renewal_state(e, today=None):
+    """Renewal eligibility for a terminal enrollment: the window opens
+    RENEWAL_WINDOW_DAYS before the credential's actual expiration date
+    and stays open after it (a lapsed credential still renews here)."""
+    expires = credential_expiry(e)
+    if expires is None:
+        return {"expires": None, "eligible": False, "opens": None}
+    if today is None:
+        today = datetime.now(LOCAL_TZ).date()
+    opens = expires - timedelta(days=RENEWAL_WINDOW_DAYS)
+    eligible = (e.get("status") in TERMINAL_ENROLLMENT_STATUSES
+                and (expires - today).days <= RENEWAL_WINDOW_DAYS)
+    return {"expires": expires, "eligible": eligible, "opens": opens}
+
+
+def _expire_checkout_session(session_id):
+    """Best-effort: close an abandoned Checkout Session so it can never
+    be paid later (QA priority rule — a paid enrollment supersedes an
+    abandoned pending one, and the abandoned session must not produce an
+    unintended second activation). Runs OUTSIDE any store transaction
+    and never raises: the caller's flow must not break on a Stripe
+    hiccup, and the record itself is always preserved."""
+    if not session_id:
+        return False
+    try:
+        stripe = _stripe()
+        current = _stripe_to_plain(stripe.checkout.Session.retrieve(session_id))
+        if current.get("status") == "open":
+            stripe.checkout.Session.expire(session_id)
+        return True
+    except Exception:
+        return False
+
+# -----------------------------
 # Public site
 # -----------------------------
 
@@ -772,14 +866,28 @@ def enroll(cid):
         # checkout session id attached in a second one, so the Stripe API
         # call in between never holds the store lock.
         #
-        # Duplicate protection (Phase 2, payment integrity): a student has
-        # at most ONE PENDING_PAYMENT enrollment per course, and that
-        # enrollment has at most one live payable checkout session.
-        # _find_or_create_pending reuses the existing pending enrollment
-        # on a repeat submission (double-click, refresh, back-button
-        # resubmit) instead of minting a duplicate; the still-open
-        # session is then reused as-is. A fresh session is created on the
-        # SAME enrollment only when there is none or the old one is
+        # Duplicate protection (Phase 2, payment integrity — full
+        # lifecycle, Priority 1): _enroll_decision classifies EVERY
+        # enrollment the student holds for this course before anything is
+        # created, inside the same locked transaction:
+        #   - a paid/active/completed enrollment means the student already
+        #     owns the course: NO new enrollment and NO checkout — the
+        #     student is sent to My Courses, and any abandoned pending
+        #     enrollment for the course is superseded (its session is
+        #     closed after the transaction, outside the lock, so it can
+        #     never activate later; the record is preserved);
+        #   - a PENDING_PAYMENT enrollment is resumed as-is (double-click,
+        #     refresh, back-button resubmit), with at most one live
+        #     payable session on it;
+        #   - a one-time instructor re-enrollment authorization is
+        #     consumed atomically in this transaction to create exactly
+        #     one new pending enrollment;
+        #   - a refunded/disputed enrollment blocks automatic repurchase
+        #     and routes the student to the instructor;
+        #   - otherwise one new pending enrollment is created.
+        # Session handling after the decision is unchanged (see
+        # _checkout_redirect): a fresh session is created on the SAME
+        # enrollment only when there is none or the old one is
         # finished/expired, and every Session.create carries an
         # idempotency key derived from the enrollment id and the attempt
         # number, so a create whose response was lost (or two submits
@@ -791,113 +899,265 @@ def enroll(cid):
         product_name = course["name"] + (" — TEST CHARGE" if TEST_CHARGE_CENTS else "")
         created = {}
 
-        def _find_or_create_pending(s):
-            student = next((x for x in s["students"] if x["email"] == email), None)
-            if not student:
-                student = {"id": new_id("STU"), "name": name, "email": email,
-                           "created_at": now_iso()}
-                s["students"].append(student)
-            pending = next((e for e in s["enrollments"]
-                            if e["student_id"] == student["id"]
-                            and e["course_id"] == cid
-                            and e["status"] == "PENDING_PAYMENT"), None)
-            if pending is None:
-                pending = {
-                    "id": new_id("ENR"), "student_id": student["id"], "course_id": cid,
-                    "status": "PENDING_PAYMENT", "modules_done": [], "quiz_score": None,
-                    "cert_code": None, "created_at": now_iso(), "completed_at": None,
-                    "skills": None,
-                    "policy_version": POLICY_VERSION, "policy_accepted_at": now_iso(),
-                    "payment_status": "pending",
-                    "expected_amount_cents": charge_cents,
-                    "checkout_attempt": 0,
-                }
-                s["enrollments"].append(pending)
-            created["student_id"] = student["id"]
+        def _new_pending(student_id, **extra):
+            pending = {
+                "id": new_id("ENR"), "student_id": student_id, "course_id": cid,
+                "status": "PENDING_PAYMENT", "modules_done": [], "quiz_score": None,
+                "cert_code": None, "created_at": now_iso(), "completed_at": None,
+                "skills": None,
+                "policy_version": POLICY_VERSION, "policy_accepted_at": now_iso(),
+                "payment_status": "pending",
+                "expected_amount_cents": charge_cents,
+                "checkout_attempt": 0,
+            }
+            pending.update(extra)
+            return pending
+
+        def _use_pending(pending):
+            created["decision"] = "checkout"
             created["enrollment_id"] = pending["id"]
             created["session_id"] = pending.get("stripe_session_id")
             created["attempt"] = pending.get("checkout_attempt") or 0
             created["expected_cents"] = pending.get("expected_amount_cents")
 
-        store_transaction(_find_or_create_pending)
+        def _enroll_decision(s):
+            student = next((x for x in s["students"] if x["email"] == email), None)
+            if not student:
+                student = {"id": new_id("STU"), "name": name, "email": email,
+                           "created_at": now_iso()}
+                s["students"].append(student)
+            created["student_id"] = student["id"]
+            cls = _classify_student_course(s, student["id"], cid)
+            if cls["paid"]:
+                created["decision"] = "already"
+                created["close_sessions"] = [
+                    (e["id"], e["stripe_session_id"]) for e in cls["pending"]
+                    if e.get("stripe_session_id")]
+                return
+            if cls["pending"]:
+                _use_pending(cls["pending"][0])
+                return
+            if cls["authorized"]:
+                src = cls["authorized"][0]
+                pending = _new_pending(student["id"],
+                                       reenrollment_authorized_from=src["id"])
+                s["enrollments"].append(pending)
+                src["reenroll_authorization"]["consumed_at"] = now_iso()
+                src["reenroll_authorization"]["consumed_by"] = pending["id"]
+                _use_pending(pending)
+                return
+            if cls["blocked"]:
+                created["decision"] = "instructor"
+                return
+            pending = _new_pending(student["id"])
+            s["enrollments"].append(pending)
+            _use_pending(pending)
+
+        store_transaction(_enroll_decision)
         session["student_id"] = created["student_id"]
-        stripe = _stripe()
-
-        # Reuse the existing session while Stripe still holds it open —
-        # that includes a student who canceled out of checkout and comes
-        # back: the same live session simply resumes, so there is never
-        # a second payable path for the same enrollment. The lookup runs
-        # outside the store lock; the session id is only ever replaced
-        # inside the attach transaction below.
-        checkout = None
-        if created["session_id"] and created["expected_cents"] == charge_cents:
-            try:
-                prior = _stripe_to_plain(
-                    stripe.checkout.Session.retrieve(created["session_id"]))
-            except Exception:
-                prior = None
-            if prior is not None and prior.get("status") == "open":
-                checkout = prior
-            elif prior is not None and prior.get("status") == "complete":
-                # Already paid (or payment processing): never open a
-                # second payable path — the success page reconciles the
-                # enrollment against Stripe.
-                return redirect(url_for("billing_success"))
-
-        if checkout is None:
-            # A new session is needed: first attempt, a lost create, or
-            # the prior session expired/finished and is superseded here.
-            attempt = (created["attempt"] + 1 if created["session_id"]
-                       else (created["attempt"] or 1))
-            try:
-                checkout = _stripe_to_plain(stripe.checkout.Session.create(
-                    mode="payment",
-                    line_items=[{"price_data": {
-                        "currency": "usd",
-                        "product_data": {"name": product_name},
-                        "unit_amount": charge_cents,
-                    }, "quantity": 1}],
-                    metadata={"enrollment_id": created["enrollment_id"], "course_id": cid},
-                    success_url=request.host_url.rstrip("/") + "/billing/success",
-                    cancel_url=request.host_url.rstrip("/") + "/billing/cancel",
-                    idempotency_key="enroll-%s-%d" % (created["enrollment_id"], attempt),
-                ))
-            except Exception:
-                flash("Payment is temporarily unavailable — please call (502) 835-8535 and we will take care of you.")
-                return redirect(url_for("course_detail", cid=cid))
-
-            def _attach_session(s):
-                p = find_enrollment(s, created["enrollment_id"])
-                if p is not None and p.get("status") == "PENDING_PAYMENT":
-                    p["stripe_session_id"] = checkout["id"]
-                    p["checkout_attempt"] = attempt
-                    p["expected_amount_cents"] = charge_cents
-
-            store_transaction(_attach_session)
-        return redirect(checkout["url"], code=303)
+        if created["decision"] == "already":
+            # Close the abandoned pending enrollment's session (Stripe
+            # call — outside any store lock), then stamp the record.
+            closed_ids = [eid for eid, sid in created.get("close_sessions", [])
+                          if _expire_checkout_session(sid)]
+            if closed_ids:
+                def _stamp_closed(s):
+                    for eid in closed_ids:
+                        e = find_enrollment(s, eid)
+                        if e is not None:
+                            e["abandoned_session_closed_at"] = now_iso()
+                store_transaction(_stamp_closed)
+            flash(f"You already have {course['name']} — your enrollment is below, and there is nothing more to pay for this course. If you believe this is a mistake, call (502) 835-8535.")
+            return redirect(url_for("my_courses"))
+        if created["decision"] == "instructor":
+            flash(f"Our records show a refund or dispute on an earlier enrollment for {course['name']}, so a new enrollment for this course needs your instructor's okay first. Call (502) 835-8535 and we will take care of you.")
+            return redirect(url_for("my_courses"))
+        return _checkout_redirect(course, created, charge_cents, product_name)
+    # Payments off: no checkout. The same full-lifecycle classification
+    # applies (Priority 1 parity), so a student who already holds the
+    # course is never silently re-enrolled here either — re-entry is the
+    # Renew / Recertify action or an instructor authorization.
     student = next((s for s in store["students"] if s["email"] == email), None)
     if not student:
         student = {"id": new_id("STU"), "name": name, "email": email, "created_at": now_iso()}
         store["students"].append(student)
-    existing = next((e for e in store["enrollments"]
-                     if e["student_id"] == student["id"] and e["course_id"] == cid
-                     and e["status"] not in ("SKILLS_PASSED", "ECARD_ISSUED")), None)
-    if not existing:
-        store["enrollments"].append({
-            "id": new_id("ENR"), "student_id": student["id"], "course_id": cid,
-            "status": "ENROLLED", "modules_done": [], "quiz_score": None,
-            "cert_code": None, "created_at": now_iso(), "completed_at": None, "skills": None,
-            "policy_version": POLICY_VERSION, "policy_accepted_at": now_iso(),
-            "payment_status": "not_required",
-        })
-        if course_workflow(course) == "aha_blended":
-            # Off mode: no payment to verify, so assignment is the manual
-            # administrator fallback. In test/live mode the webhook assigns.
-            store["enrollments"][-1]["status"] = "AWAITING_LICENSE"
-    save_store(store)
     session["student_id"] = student["id"]
+    cls = _classify_student_course(store, student["id"], cid)
+    if cls["paid"]:
+        flash(f"You already have {course['name']} — your enrollment is below, and there is nothing more to pay for this course. If you believe this is a mistake, call (502) 835-8535.")
+        return redirect(url_for("my_courses"))
+    if cls["blocked"] and not cls["authorized"]:
+        flash(f"Our records show a refund or dispute on an earlier enrollment for {course['name']}, so a new enrollment for this course needs your instructor's okay first. Call (502) 835-8535 and we will take care of you.")
+        return redirect(url_for("my_courses"))
+    if cls["pending"]:
+        flash(f"Your enrollment in {course['name']} is already on record and waiting on payment confirmation.")
+        return redirect(url_for("my_courses"))
+    new_enrollment = {
+        "id": new_id("ENR"), "student_id": student["id"], "course_id": cid,
+        "status": "ENROLLED", "modules_done": [], "quiz_score": None,
+        "cert_code": None, "created_at": now_iso(), "completed_at": None, "skills": None,
+        "policy_version": POLICY_VERSION, "policy_accepted_at": now_iso(),
+        "payment_status": "not_required",
+    }
+    if cls["authorized"]:
+        src = cls["authorized"][0]
+        new_enrollment["reenrollment_authorized_from"] = src["id"]
+        src["reenroll_authorization"]["consumed_at"] = now_iso()
+        src["reenroll_authorization"]["consumed_by"] = new_enrollment["id"]
+    store["enrollments"].append(new_enrollment)
+    if course_workflow(course) == "aha_blended":
+        # Off mode: no payment to verify, so assignment is the manual
+        # administrator fallback. In test/live mode the webhook assigns.
+        new_enrollment["status"] = "AWAITING_LICENSE"
+    save_store(store)
     flash(f"You're enrolled in {course['name']} — welcome, {name.split()[0]}! Your enrollment and policy acknowledgment are on record.")
     return redirect(url_for("my_courses"))
+
+
+def _checkout_redirect(course, created, charge_cents, product_name):
+    """Send a PENDING_PAYMENT enrollment to its one live payable Stripe
+    Checkout Session. Shared by enroll() and the Renew / Recertify
+    action so both paths carry identical duplicate protection.
+
+    Reuses the existing session while Stripe still holds it open — that
+    includes a student who canceled out of checkout and comes back: the
+    same live session simply resumes, so there is never a second payable
+    path for the same enrollment. The lookup runs outside the store
+    lock; the session id is only ever replaced inside the attach
+    transaction below. A fresh session is created on the SAME enrollment
+    only when there is none or the old one is finished/expired, and
+    every Session.create carries an idempotency key derived from the
+    enrollment id and the attempt number, so a create whose response was
+    lost (or two submits racing) returns the original session instead of
+    a second payable one."""
+    stripe = _stripe()
+    checkout = None
+    if created["session_id"] and created["expected_cents"] == charge_cents:
+        try:
+            prior = _stripe_to_plain(
+                stripe.checkout.Session.retrieve(created["session_id"]))
+        except Exception:
+            prior = None
+        if prior is not None and prior.get("status") == "open":
+            checkout = prior
+        elif prior is not None and prior.get("status") == "complete":
+            # Already paid (or payment processing): never open a
+            # second payable path — the success page reconciles the
+            # enrollment against Stripe.
+            return redirect(url_for("billing_success"))
+
+    if checkout is None:
+        # A new session is needed: first attempt, a lost create, or
+        # the prior session expired/finished and is superseded here.
+        attempt = (created["attempt"] + 1 if created["session_id"]
+                   else (created["attempt"] or 1))
+        try:
+            checkout = _stripe_to_plain(stripe.checkout.Session.create(
+                mode="payment",
+                line_items=[{"price_data": {
+                    "currency": "usd",
+                    "product_data": {"name": product_name},
+                    "unit_amount": charge_cents,
+                }, "quantity": 1}],
+                metadata={"enrollment_id": created["enrollment_id"],
+                          "course_id": course["id"]},
+                success_url=request.host_url.rstrip("/") + "/billing/success",
+                cancel_url=request.host_url.rstrip("/") + "/billing/cancel",
+                idempotency_key="enroll-%s-%d" % (created["enrollment_id"], attempt),
+            ))
+        except Exception:
+            flash("Payment is temporarily unavailable — please call (502) 835-8535 and we will take care of you.")
+            return redirect(url_for("course_detail", cid=course["id"]))
+
+        def _attach_session(s):
+            p = find_enrollment(s, created["enrollment_id"])
+            if p is not None and p.get("status") == "PENDING_PAYMENT":
+                p["stripe_session_id"] = checkout["id"]
+                p["checkout_attempt"] = attempt
+                p["expected_amount_cents"] = charge_cents
+
+        store_transaction(_attach_session)
+    return redirect(checkout["url"], code=303)
+
+
+@app.route("/renew/<eid>", methods=["POST"])
+def renew(eid):
+    """Renew / Recertify (Phase 2 Priority 1): the ONLY self-service
+    re-entry for a student whose enrollment reached a terminal state.
+    Eligibility is computed from the credential expiration date verified
+    on the student's record — the window opens RENEWAL_WINDOW_DAYS
+    before that date; with no verified date on file the student is
+    directed to the instructor. A renewal creates exactly ONE new
+    enrollment linked to the original via renewal_of and is never
+    auto-charged: in paid mode it goes through the same single-session
+    checkout discipline as a first enrollment, and simultaneous renewal
+    requests resume the same pending renewal instead of minting
+    duplicate payable sessions."""
+    store = load_store()
+    e = own_enrollment_or_404(store, eid)
+    if not e:
+        flash("Please enroll or sign back in to renew.")
+        return redirect(url_for("home"))
+    course = find_course(e["course_id"])
+    if e["status"] not in TERMINAL_ENROLLMENT_STATUSES:
+        flash("This enrollment is still in progress — renewal opens once the course is complete.")
+        return redirect(url_for("my_courses"))
+    state = renewal_state(e)
+    if state["expires"] is None:
+        flash("We do not have a verified expiration date for this credential on file, so your renewal needs your instructor's help. Call (502) 835-8535 and we will set it up.")
+        return redirect(url_for("my_courses"))
+    if not state["eligible"]:
+        flash(f"Renewal for {course['name']} opens {state['opens'].strftime('%B %d, %Y')} — {RENEWAL_WINDOW_DAYS} days before your credential expires on {state['expires'].strftime('%B %d, %Y')}. Your current credential is still valid until then.")
+        return redirect(url_for("my_courses"))
+    mode = payment_settings()["mode"]
+    charge_cents = TEST_CHARGE_CENTS if TEST_CHARGE_CENTS else int(course["price"]) * 100
+    product_name = course["name"] + (" — TEST CHARGE" if TEST_CHARGE_CENTS else "")
+    created = {}
+
+    def _renew_decision(s):
+        src = find_enrollment(s, eid)
+        renewals = [x for x in s["enrollments"] if x.get("renewal_of") == eid]
+        settled = [x for x in renewals
+                   if x["status"] in PAID_ENROLLMENT_STATUSES
+                   and not _is_blocked_enrollment(x)]
+        if settled:
+            created["decision"] = "already"
+            return
+        pend = [x for x in renewals if x["status"] == "PENDING_PAYMENT"]
+        if pend:
+            p = pend[0]
+        else:
+            p = {
+                "id": new_id("ENR"), "student_id": src["student_id"],
+                "course_id": src["course_id"],
+                "status": "PENDING_PAYMENT" if mode in ("test", "live") else "ENROLLED",
+                "modules_done": [], "quiz_score": None,
+                "cert_code": None, "created_at": now_iso(), "completed_at": None,
+                "skills": None,
+                "policy_version": POLICY_VERSION, "policy_accepted_at": now_iso(),
+                "payment_status": "pending" if mode in ("test", "live") else "not_required",
+                "renewal_of": eid,
+            }
+            if mode in ("test", "live"):
+                p["expected_amount_cents"] = charge_cents
+                p["checkout_attempt"] = 0
+            elif course_workflow(course) == "aha_blended":
+                p["status"] = "AWAITING_LICENSE"
+            s["enrollments"].append(p)
+        created["decision"] = "checkout" if mode in ("test", "live") else "enrolled"
+        created["enrollment_id"] = p["id"]
+        created["session_id"] = p.get("stripe_session_id")
+        created["attempt"] = p.get("checkout_attempt") or 0
+        created["expected_cents"] = p.get("expected_amount_cents")
+
+    store_transaction(_renew_decision)
+    if created["decision"] == "already":
+        flash(f"You have already renewed {course['name']} — your current enrollment is below.")
+        return redirect(url_for("my_courses"))
+    if created["decision"] == "enrolled":
+        flash(f"You're renewed in {course['name']} — welcome back! Your renewal enrollment is below.")
+        return redirect(url_for("my_courses"))
+    return _checkout_redirect(course, created, charge_cents, product_name)
 
 @app.route("/resume", methods=["POST"])
 def resume():
@@ -930,10 +1190,14 @@ def my_courses():
         if e["student_id"] == student["id"]:
             booking = next((b for b in store["bookings"] if b["enrollment_id"] == e["id"]), None)
             _course = find_course(e["course_id"])
+            _renewal = renewal_state(e)
             rows.append({"e": e, "course": _course, "workflow": course_workflow(_course),
                          "license": license_of(store, e),
                          "total": 0 if (direct_booking(_course) or course_workflow(_course) in ("aha_blended", "aha_online")) else len(course_modules(_course)),
-                         "label": STATUS_LABELS.get(e["status"], e["status"]), "booking": booking})
+                         "label": STATUS_LABELS.get(e["status"], e["status"]), "booking": booking,
+                         "credential_expires": _renewal["expires"],
+                         "renewal_eligible": _renewal["eligible"],
+                         "renewal_opens": _renewal["opens"]})
     return render_template("my.html", student=student, rows=rows)
 
 def payment_blocked(e):
@@ -1302,6 +1566,36 @@ def stripe_webhook():
                 _activate_paid_enrollment(store, e, obj)
                 _webhook_log(store, "activated",
                              "%s activated by %s (event %s)" % (e["id"], etype, event["id"]))
+        elif etype == "checkout.session.async_payment_failed":
+            # Delayed payment failed (Phase 2 Priority 1): record the
+            # failure on the enrollment and in the activity log so the
+            # student sees a clear message and can retry checkout on the
+            # SAME enrollment. It never activates and never assigns a
+            # license, and a failure that arrives after a verified
+            # success (out-of-order delivery) changes nothing.
+            eid = (obj.get("metadata") or {}).get("enrollment_id")
+            e = find_enrollment(store, eid) if eid else None
+            sid = obj.get("id")
+            if e is None:
+                _webhook_log(store, "async_payment_failed",
+                             f"{event['id']}: delayed payment failed but no enrollment matches the checkout metadata (session {sid})")
+            elif e.get("status") != "PENDING_PAYMENT":
+                _webhook_log(store, "async_payment_failed_after_settlement",
+                             f"{e['id']} is already settled ({e['status']}) — delayed-payment failure for session {sid} changes nothing")
+            elif e.get("stripe_session_id") and sid != e.get("stripe_session_id"):
+                _webhook_log(store, "async_payment_failed_stale",
+                             f"{e['id']}: failure reported for superseded session {sid} (current {e.get('stripe_session_id')}) — ignored")
+            elif e.get("payment_failed_session") == sid and e.get("payment_failed_at"):
+                _webhook_log(store, "async_payment_failed_duplicate",
+                             f"{e['id']}: duplicate failure report for session {sid} — already recorded")
+            else:
+                err = obj.get("last_payment_error") or {}
+                reason = err.get("message") if isinstance(err, dict) else None
+                e["payment_failed_at"] = now_iso()
+                e["payment_failed_session"] = sid
+                e["payment_failure_reason"] = reason or "The delayed payment method failed."
+                _webhook_log(store, "async_payment_failed",
+                             f"{e['id']}: delayed payment failed (session {sid}): {e['payment_failure_reason']} — enrollment stays payment pending, no access granted")
         elif etype in ("charge.refunded", "charge.dispute.created"):
             pi = obj.get("payment_intent")
             for e in store["enrollments"]:
@@ -1661,6 +1955,51 @@ def completion_file(eid):
         return "No uploaded file on record", 404
     from flask import send_file
     return send_file(path)
+
+@app.route("/instructor/authorize-reenroll/<eid>", methods=["POST"])
+def authorize_reenroll(eid):
+    """One-time instructor-authorized re-enrollment (Phase 2 Priority 1):
+    records WHO authorized it, WHY, and WHEN on the enrollment. The flag
+    is spent atomically inside the store transaction that creates the
+    re-enrollment (see enroll()), so it can never mint two."""
+    if not session.get("instructor"):
+        return redirect(url_for("instructor_login"))
+    store = load_store()
+    e = find_enrollment(store, eid)
+    if e:
+        auth = e.get("reenroll_authorization") or {}
+        if auth.get("at") and not auth.get("consumed_at"):
+            flash("A one-time re-enrollment authorization is already outstanding for this enrollment.")
+        else:
+            e["reenroll_authorization"] = {
+                "authorized_by": "Derrick D. Dennis, Instructor",
+                "reason": (request.form.get("reason") or "").strip(),
+                "at": now_iso(), "consumed_at": None, "consumed_by": None,
+            }
+            save_store(store)
+            flash("One-time re-enrollment authorized — the student's next enrollment submission for this course will use it, exactly once.")
+    return redirect(url_for("instructor_student", eid=eid))
+
+@app.route("/instructor/credential-expiry/<eid>", methods=["POST"])
+def instructor_credential_expiry(eid):
+    """Record the credential's ACTUAL expiration date on the student's
+    record (from the issued credential). Renewal eligibility is computed
+    from this verified date only — validity is never assumed."""
+    if not session.get("instructor"):
+        return redirect(url_for("instructor_login"))
+    store = load_store()
+    e = find_enrollment(store, eid)
+    if e:
+        raw = (request.form.get("credential_expires_at") or "").strip()
+        try:
+            parsed = datetime.fromisoformat(raw).date()
+        except ValueError:
+            flash("Enter the credential expiration date as YYYY-MM-DD.")
+            return redirect(url_for("instructor_student", eid=eid))
+        e["credential_expires_at"] = parsed.isoformat()
+        save_store(store)
+        flash(f"Credential expiration date recorded: {parsed.strftime('%B %d, %Y')}. Renewal opens {RENEWAL_WINDOW_DAYS} days before it.")
+    return redirect(url_for("instructor_student", eid=eid))
 
 @app.route("/instructor/skills-pass/<eid>", methods=["POST"])
 def skills_pass(eid):

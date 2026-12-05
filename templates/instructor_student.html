@@ -57,6 +57,30 @@
         </div>
     </div>
     {% endif %}
+    <div style="background:#faf7ef; border:1px solid #e4ddcf; border-radius:10px; padding:13px 15px; margin-top:14px;">
+        <strong>Renewal &amp; Re-Enrollment (Instructor)</strong>
+        <div style="margin-top:7px; line-height:1.65; font-size:14px;">
+        {% if e.credential_expires_at %}Credential expiration on record: <strong>{{ e.credential_expires_at }}</strong> (renewal opens 90 days before it)<br>{% else %}No credential expiration date on record — the student cannot self-renew until the actual date from the issued credential is recorded.<br>{% endif %}
+        {% if e.reenroll_authorization %}
+            {% if e.reenroll_authorization.consumed_at %}One-time re-enrollment was authorized by {{ e.reenroll_authorization.authorized_by }} on {{ e.reenroll_authorization.at[:10] }}{% if e.reenroll_authorization.reason %} ({{ e.reenroll_authorization.reason }}){% endif %} and used on {{ e.reenroll_authorization.consumed_at[:10] }} by enrollment {{ e.reenroll_authorization.consumed_by }}.
+            {% else %}One-time re-enrollment is AUTHORIZED and waiting: by {{ e.reenroll_authorization.authorized_by }} on {{ e.reenroll_authorization.at[:10] }}{% if e.reenroll_authorization.reason %} — {{ e.reenroll_authorization.reason }}{% endif %}. The student's next enrollment submission for this course will use it, exactly once.{% endif %}
+        {% endif %}
+        {% if e.renewal_of %}<br>This enrollment is a renewal of {{ e.renewal_of }}.{% endif %}
+        {% if e.reenrollment_authorized_from %}<br>This enrollment was created under a one-time instructor authorization recorded on {{ e.reenrollment_authorized_from }}.{% endif %}
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; align-items:center;">
+        <form method="POST" action="{{ url_for('instructor_credential_expiry', eid=e.id) }}" style="display:flex; gap:6px; align-items:center;">
+            <input type="date" name="credential_expires_at" value="{{ e.credential_expires_at or '' }}" required>
+            <button class="btn" type="submit">Record Credential Expiration</button>
+        </form>
+        {% if not (e.reenroll_authorization and not e.reenroll_authorization.consumed_at) %}
+        <form method="POST" action="{{ url_for('authorize_reenroll', eid=e.id) }}" style="display:flex; gap:6px; align-items:center;" onsubmit="return confirm('Authorize ONE re-enrollment for this student in this course? It will be used exactly once, on their next enrollment submission.');">
+            <input type="text" name="reason" placeholder="Reason (recorded)" style="width:200px;">
+            <button class="btn gold" type="submit">Authorize One-Time Re-Enrollment</button>
+        </form>
+        {% endif %}
+        </div>
+    </div>
     <div class="acts">
         {% if e.status in ('ONLINE_COMPLETE', 'SKILLS_BOOKED') %}
         <form method="POST" action="{{ url_for('skills_pass', eid=e.id) }}" onsubmit="return confirm('Confirm: this student demonstrated their skills in person, to standard.');">
