@@ -771,54 +771,109 @@ def enroll(cid):
         # The record is created in one locked store transaction and the
         # checkout session id attached in a second one, so the Stripe API
         # call in between never holds the store lock.
+        #
+        # Duplicate protection (Phase 2, payment integrity): a student has
+        # at most ONE PENDING_PAYMENT enrollment per course, and that
+        # enrollment has at most one live payable checkout session.
+        # _find_or_create_pending reuses the existing pending enrollment
+        # on a repeat submission (double-click, refresh, back-button
+        # resubmit) instead of minting a duplicate; the still-open
+        # session is then reused as-is. A fresh session is created on the
+        # SAME enrollment only when there is none or the old one is
+        # finished/expired, and every Session.create carries an
+        # idempotency key derived from the enrollment id and the attempt
+        # number, so a create whose response was lost (or two submits
+        # racing) returns the original session instead of a second
+        # payable one. The attempt number advances only when a known
+        # session is being superseded, so a retry after a lost create
+        # replays under the same key.
         charge_cents = TEST_CHARGE_CENTS if TEST_CHARGE_CENTS else int(course["price"]) * 100
         product_name = course["name"] + (" — TEST CHARGE" if TEST_CHARGE_CENTS else "")
         created = {}
 
-        def _create_pending(s):
+        def _find_or_create_pending(s):
             student = next((x for x in s["students"] if x["email"] == email), None)
             if not student:
                 student = {"id": new_id("STU"), "name": name, "email": email,
                            "created_at": now_iso()}
                 s["students"].append(student)
-            pending = {
-                "id": new_id("ENR"), "student_id": student["id"], "course_id": cid,
-                "status": "PENDING_PAYMENT", "modules_done": [], "quiz_score": None,
-                "cert_code": None, "created_at": now_iso(), "completed_at": None,
-                "skills": None,
-                "policy_version": POLICY_VERSION, "policy_accepted_at": now_iso(),
-                "payment_status": "pending",
-                "expected_amount_cents": charge_cents,
-            }
-            s["enrollments"].append(pending)
+            pending = next((e for e in s["enrollments"]
+                            if e["student_id"] == student["id"]
+                            and e["course_id"] == cid
+                            and e["status"] == "PENDING_PAYMENT"), None)
+            if pending is None:
+                pending = {
+                    "id": new_id("ENR"), "student_id": student["id"], "course_id": cid,
+                    "status": "PENDING_PAYMENT", "modules_done": [], "quiz_score": None,
+                    "cert_code": None, "created_at": now_iso(), "completed_at": None,
+                    "skills": None,
+                    "policy_version": POLICY_VERSION, "policy_accepted_at": now_iso(),
+                    "payment_status": "pending",
+                    "expected_amount_cents": charge_cents,
+                    "checkout_attempt": 0,
+                }
+                s["enrollments"].append(pending)
             created["student_id"] = student["id"]
             created["enrollment_id"] = pending["id"]
+            created["session_id"] = pending.get("stripe_session_id")
+            created["attempt"] = pending.get("checkout_attempt") or 0
+            created["expected_cents"] = pending.get("expected_amount_cents")
 
-        store_transaction(_create_pending)
+        store_transaction(_find_or_create_pending)
         session["student_id"] = created["student_id"]
-        try:
-            stripe = _stripe()
-            checkout = _stripe_to_plain(stripe.checkout.Session.create(
-                mode="payment",
-                line_items=[{"price_data": {
-                    "currency": "usd",
-                    "product_data": {"name": product_name},
-                    "unit_amount": charge_cents,
-                }, "quantity": 1}],
-                metadata={"enrollment_id": created["enrollment_id"], "course_id": cid},
-                success_url=request.host_url.rstrip("/") + "/billing/success",
-                cancel_url=request.host_url.rstrip("/") + "/billing/cancel",
-            ))
-        except Exception:
-            flash("Payment is temporarily unavailable — please call (502) 835-8535 and we will take care of you.")
-            return redirect(url_for("course_detail", cid=cid))
+        stripe = _stripe()
 
-        def _attach_session(s):
-            p = find_enrollment(s, created["enrollment_id"])
-            if p is not None:
-                p["stripe_session_id"] = checkout["id"]
+        # Reuse the existing session while Stripe still holds it open —
+        # that includes a student who canceled out of checkout and comes
+        # back: the same live session simply resumes, so there is never
+        # a second payable path for the same enrollment. The lookup runs
+        # outside the store lock; the session id is only ever replaced
+        # inside the attach transaction below.
+        checkout = None
+        if created["session_id"] and created["expected_cents"] == charge_cents:
+            try:
+                prior = _stripe_to_plain(
+                    stripe.checkout.Session.retrieve(created["session_id"]))
+            except Exception:
+                prior = None
+            if prior is not None and prior.get("status") == "open":
+                checkout = prior
+            elif prior is not None and prior.get("status") == "complete":
+                # Already paid (or payment processing): never open a
+                # second payable path — the success page reconciles the
+                # enrollment against Stripe.
+                return redirect(url_for("billing_success"))
 
-        store_transaction(_attach_session)
+        if checkout is None:
+            # A new session is needed: first attempt, a lost create, or
+            # the prior session expired/finished and is superseded here.
+            attempt = (created["attempt"] + 1 if created["session_id"]
+                       else (created["attempt"] or 1))
+            try:
+                checkout = _stripe_to_plain(stripe.checkout.Session.create(
+                    mode="payment",
+                    line_items=[{"price_data": {
+                        "currency": "usd",
+                        "product_data": {"name": product_name},
+                        "unit_amount": charge_cents,
+                    }, "quantity": 1}],
+                    metadata={"enrollment_id": created["enrollment_id"], "course_id": cid},
+                    success_url=request.host_url.rstrip("/") + "/billing/success",
+                    cancel_url=request.host_url.rstrip("/") + "/billing/cancel",
+                    idempotency_key="enroll-%s-%d" % (created["enrollment_id"], attempt),
+                ))
+            except Exception:
+                flash("Payment is temporarily unavailable — please call (502) 835-8535 and we will take care of you.")
+                return redirect(url_for("course_detail", cid=cid))
+
+            def _attach_session(s):
+                p = find_enrollment(s, created["enrollment_id"])
+                if p is not None and p.get("status") == "PENDING_PAYMENT":
+                    p["stripe_session_id"] = checkout["id"]
+                    p["checkout_attempt"] = attempt
+                    p["expected_amount_cents"] = charge_cents
+
+            store_transaction(_attach_session)
         return redirect(checkout["url"], code=303)
     student = next((s for s in store["students"] if s["email"] == email), None)
     if not student:
@@ -1060,9 +1115,7 @@ def billing_success():
     # break the page — the webhook remains the primary path.
     try:
         if session.get("student_id") and payment_settings()["mode"] in ("test", "live"):
-            store_transaction(
-                lambda store: reconcile_pending_payments(
-                    store, student_id=session["student_id"]))
+            reconcile_pending_payments(student_id=session["student_id"])
     except Exception:
         pass
     return render_template("billing.html", state="success")
@@ -1122,11 +1175,21 @@ def _activate_paid_enrollment(store, e, obj):
     return True
 
 
-def reconcile_pending_payments(store, student_id=None):
+def reconcile_pending_payments(student_id=None):
     """Backup path when a webhook is delayed or lost: ask Stripe directly
     about every PENDING_PAYMENT enrollment's checkout session and activate
-    the ones Stripe confirms as paid. Mutates the store (the caller saves).
-    Returns counts: recovered / still_pending / errors."""
+    the ones Stripe confirms as paid. Self-contained: it snapshots the
+    pending enrollments, talks to Stripe, and applies the results itself.
+    Returns counts: recovered / still_pending / errors.
+
+    Lock discipline (Phase 2 QA): the Stripe lookups run OUTSIDE any store
+    transaction, so the PostgreSQL row lock is never held across a network
+    call. The verified results are applied inside one short
+    store_transaction that re-checks each enrollment is still
+    PENDING_PAYMENT before activating it — if the webhook settled the
+    enrollment while Stripe was being asked, the apply step skips it (no
+    double activation, no second license, and it is not counted as a
+    reconcile recovery)."""
     counts = {"recovered": 0, "still_pending": 0, "errors": 0}
     if payment_settings()["mode"] not in ("test", "live"):
         return counts
@@ -1134,33 +1197,55 @@ def reconcile_pending_payments(store, student_id=None):
         stripe = _stripe()
     except Exception:
         return counts
-    for e in store["enrollments"]:
-        if e.get("status") != "PENDING_PAYMENT" or not e.get("stripe_session_id"):
-            continue
-        if student_id and e.get("student_id") != student_id:
-            continue
+    snapshot = load_store()
+    pendings = [e for e in snapshot["enrollments"]
+                if e.get("status") == "PENDING_PAYMENT"
+                and e.get("stripe_session_id")
+                and (not student_id or e.get("student_id") == student_id)]
+    if not pendings:
+        return counts
+    # Stripe lookups — no store lock is held across these calls.
+    lookups = {}
+    for e in pendings:
         try:
-            obj = _stripe_to_plain(stripe.checkout.Session.retrieve(e["stripe_session_id"]))
+            lookups[e["id"]] = _stripe_to_plain(
+                stripe.checkout.Session.retrieve(e["stripe_session_id"]))
         except Exception as exc:
-            counts["errors"] += 1
-            _webhook_log(store, "reconcile_error",
-                         "%s: Stripe lookup failed (%s)" % (e["id"], exc))
-            continue
-        course = find_course(e["course_id"])
-        blocker = _activation_blocker(e, course, obj)
-        if blocker is None:
-            if _activate_paid_enrollment(store, e, obj):
-                counts["recovered"] += 1
-                _webhook_log(store, "reconciled",
-                             "%s activated from Stripe session %s" % (e["id"], obj.get("id")))
+            lookups[e["id"]] = exc
+
+    def _apply(store):
+        applied = {"recovered": 0, "still_pending": 0, "errors": 0}
+        for snap in pendings:
+            eid = snap["id"]
+            result = lookups[eid]
+            if isinstance(result, Exception):
+                applied["errors"] += 1
+                _webhook_log(store, "reconcile_error",
+                             "%s: Stripe lookup failed (%s)" % (eid, result))
+                continue
+            e = find_enrollment(store, eid)
+            if e is None or e.get("status") != "PENDING_PAYMENT":
+                # Settled (or gone) while Stripe was being asked — the
+                # webhook path already handled it; never re-apply.
+                continue
+            course = find_course(e["course_id"])
+            blocker = _activation_blocker(e, course, result)
+            if blocker is None:
+                if _activate_paid_enrollment(store, e, result):
+                    applied["recovered"] += 1
+                    _webhook_log(store, "reconciled",
+                                 "%s activated from Stripe session %s"
+                                 % (eid, result.get("id")))
+                else:
+                    applied["still_pending"] += 1
+            elif result.get("payment_status") == "paid":
+                applied["errors"] += 1
+                _webhook_log(store, "reconcile_blocked", "%s: %s" % (eid, blocker))
             else:
-                counts["still_pending"] += 1
-        elif obj.get("payment_status") == "paid":
-            counts["errors"] += 1
-            _webhook_log(store, "reconcile_blocked", "%s: %s" % (e["id"], blocker))
-        else:
-            counts["still_pending"] += 1
-    return counts
+                applied["still_pending"] += 1
+        return applied
+
+    return store_transaction(_apply)
 
 @app.route("/webhooks/stripe", methods=["POST"])
 def stripe_webhook():
@@ -1369,8 +1454,7 @@ def instructor_payments():
             save_store(store)
             flash("Saved webhook signing secret removed. The environment secret (if any) is in effect.")
         elif action == "reconcile":
-            counts = store_transaction(
-                lambda s: reconcile_pending_payments(s))
+            counts = reconcile_pending_payments()
             flash("Reconciled with Stripe: %d payment(s) recovered and activated, "
                   "%d still pending, %d could not be verified."
                   % (counts["recovered"], counts["still_pending"], counts["errors"]))

@@ -12,6 +12,14 @@
         .venv-test/bin/python tests/test_checkout_local.py duplicate
     ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
         .venv-test/bin/python tests/test_checkout_local.py concurrent
+    ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py dupsubmit
+    ACADEMY_PAYMENTS=live STRIPE_WEBHOOK_SECRET=whsec_test_local \
+        .venv-test/bin/python tests/test_checkout_local.py reconcile_race
+
+PostgreSQL-mode verification (row locking, DB transactions, version
+conflicts against a real local PostgreSQL) is a separate script:
+    .venv-test/bin/python tests/test_postgres_local.py
 
 The live, testcharge and reconcile scenarios also need a webhook secret in
 the environment (any value — the fake module does not verify signatures):
@@ -223,9 +231,10 @@ def scenario_reconcile():
           and e2["status"] == "ENROLLED",
           f"status={e2['status']} pay={e2['payment_status']}")
     # 3) Idempotent: a second full reconcile recovers nothing.
-    store = academy.load_store()
-    counts = academy.reconcile_pending_payments(store)
-    academy.save_store(store)
+    #    (reconcile_pending_payments is self-contained since the Phase 2
+    #    lock-duration restructure: it snapshots, calls Stripe outside
+    #    any lock, and applies inside a short store transaction.)
+    counts = academy.reconcile_pending_payments()
     check("reconcile: second run recovers nothing (idempotent)",
           counts["recovered"] == 0, f"counts={counts}")
 
@@ -474,9 +483,134 @@ def scenario_concurrent():
           and academy.find_enrollment(store, "ENR-CONC-NEW") is not None)
 
 
+def scenario_dupsubmit():
+    """Duplicate enrollment submissions (Phase 2, payment integrity):
+    a double-submit must produce exactly one pending enrollment and one
+    payable checkout session; a canceled checkout resumes the same
+    session; an expired session is superseded by a fresh session on the
+    SAME enrollment; and a create retried under the same Stripe
+    idempotency key returns the original session."""
+    import stripe as fake_stripe  # the fake module (first on sys.path)
+    client = academy.app.test_client()
+
+    # 1) Double-submit: two POSTs of the same form, same student+course.
+    r1 = enroll(client)
+    loc1 = r1.headers.get("Location", "")
+    r2 = enroll(client)
+    loc2 = r2.headers.get("Location", "")
+    store = academy.load_store()
+    mine = [e for e in store["enrollments"] if e["course_id"] == COURSE]
+    check("dupsubmit: double-submit creates exactly one enrollment",
+          len(mine) == 1 and mine[0]["status"] == "PENDING_PAYMENT",
+          f"enrollments={len(mine)}")
+    check("dupsubmit: both POSTs redirect to the SAME checkout session",
+          r1.status_code == 303 and r2.status_code == 303 and loc1 == loc2,
+          f"{loc1} vs {loc2}")
+    check("dupsubmit: exactly one Stripe session was created",
+          fake_stripe.checkout.Session.sessions_created == 1,
+          f"sessions_created={fake_stripe.checkout.Session.sessions_created} "
+          f"create_calls={fake_stripe.checkout.Session.create_calls}")
+    pend = mine[0]
+    sid = pend["stripe_session_id"]
+
+    # 2) A create retried under the same idempotency key (the lost-
+    #    response case) returns the original session, never a second.
+    retry = fake_stripe.checkout.Session.create(
+        mode="payment",
+        line_items=[{"price_data": {"currency": "usd",
+                                     "product_data": {"name": "retry probe"},
+                                     "unit_amount": 8300}, "quantity": 1}],
+        metadata={"enrollment_id": pend["id"], "course_id": COURSE},
+        idempotency_key="enroll-%s-1" % pend["id"])
+    check("dupsubmit: retried create with same idempotency key returns "
+          "the original session",
+          retry["id"] == sid
+          and fake_stripe.checkout.Session.sessions_created == 1,
+          f"retry id={retry['id']} original={sid}")
+
+    # 3) Canceled checkout, then resubmit: the still-open session resumes
+    #    — same enrollment, same session, nothing new created.
+    client.get("/billing/cancel")
+    r3 = enroll(client)
+    store = academy.load_store()
+    mine = [e for e in store["enrollments"] if e["course_id"] == COURSE]
+    check("dupsubmit: resubmit after cancel reuses the open session",
+          len(mine) == 1 and mine[0]["stripe_session_id"] == sid
+          and r3.headers.get("Location", "") == loc1
+          and fake_stripe.checkout.Session.sessions_created == 1)
+
+    # 4) Expired session: a fresh session supersedes it on the SAME
+    #    enrollment record — still exactly one enrollment, one live path.
+    fake_stripe.checkout.Session.test_set(sid, status="expired")
+    r4 = enroll(client)
+    store = academy.load_store()
+    mine = [e for e in store["enrollments"] if e["course_id"] == COURSE]
+    e = mine[0]
+    check("dupsubmit: expired session superseded on the same enrollment",
+          len(mine) == 1 and e["id"] == pend["id"]
+          and e["stripe_session_id"] != sid
+          and e.get("checkout_attempt") == 2
+          and fake_stripe.checkout.Session.sessions_created == 2,
+          f"attempt={e.get('checkout_attempt')} "
+          f"sessions={fake_stripe.checkout.Session.sessions_created}")
+    check("dupsubmit: redirect goes to the fresh session",
+          r4.status_code == 303
+          and r4.headers.get("Location", "").endswith(e["stripe_session_id"]))
+
+    # 5) The fresh session's payment activates that one enrollment.
+    r = post_webhook(client, e["id"], 8300, "evt_dupsubmit_ok")
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("dupsubmit: webhook on the fresh session activates the enrollment",
+          r.status_code == 200 and e["payment_status"] == "paid"
+          and e["status"] == "ENROLLED",
+          f"status={e['status']} pay={e['payment_status']}")
+    total = [x for x in store["enrollments"] if x["course_id"] == COURSE]
+    check("dupsubmit: still exactly one enrollment at the end",
+          len(total) == 1, f"total={len(total)}")
+
+
+def scenario_reconcile_race():
+    """Reconcile lock-duration restructure: Stripe is consulted OUTSIDE
+    the store transaction, so a webhook can settle the enrollment while
+    reconcile is between its lookup and its apply phase. The apply phase
+    must then skip it — no double activation, no second license, and the
+    recovery is not counted as reconcile's."""
+    import stripe as fake_stripe  # the fake module (first on sys.path)
+    _add_license("LIC-TEST-RACE-1", "bls")
+    client = academy.app.test_client()
+    enroll(client, "bls")  # BLS Provider (Blended) — $173, license path
+    pend = pending_enrollment()
+    check("race: pending enrollment expects 17300",
+          pend is not None and pend.get("expected_amount_cents") == 17300)
+
+    def racing_retrieve(session_id):
+        # While reconcile is "asking Stripe", the webhook lands and
+        # settles the enrollment through the normal path.
+        post_webhook(client, pend["id"], 17300, "evt_race_hook", course="bls")
+        return fake_stripe.StripeObject({
+            "id": session_id, "payment_status": "paid", "currency": "usd",
+            "amount_total": 17300, "payment_intent": "pi_test_fake",
+            "metadata": {"enrollment_id": pend["id"], "course_id": "bls"}})
+
+    fake_stripe.checkout.Session.retrieve = staticmethod(racing_retrieve)
+    counts = academy.reconcile_pending_payments()
+    store = academy.load_store()
+    e = academy.find_enrollment(store, pend["id"])
+    check("race: reconcile counts no recovery for the webhook-settled enrollment",
+          counts["recovered"] == 0, f"counts={counts}")
+    check("race: enrollment activated exactly once, by the webhook",
+          e["payment_status"] == "paid" and e["status"] == "LICENSE_ASSIGNED",
+          f"status={e['status']} pay={e['payment_status']}")
+    check("race: exactly one license assigned (no double-assign)",
+          len(_assigned_licenses(store, pend["id"])) == 1,
+          f"licenses={len(_assigned_licenses(store, pend['id']))}")
+
+
 SCENARIOS = {"off": scenario_off, "live": scenario_live, "testcharge": scenario_testcharge,
              "reconcile": scenario_reconcile, "stripeobj": scenario_stripeobj,
-             "duplicate": scenario_duplicate, "concurrent": scenario_concurrent}
+             "duplicate": scenario_duplicate, "concurrent": scenario_concurrent,
+             "dupsubmit": scenario_dupsubmit, "reconcile_race": scenario_reconcile_race}
 
 if __name__ == "__main__":
     name = sys.argv[1]

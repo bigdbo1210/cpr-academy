@@ -81,21 +81,69 @@ class StripeObject:
 
 
 class _Session:
+    """A small session registry, faithful where the app depends on it:
+
+    - create() honors idempotency keys the way Stripe does: a second
+      create with the same key returns the ORIGINAL session and does not
+      create a new one (create_calls counts invocations,
+      sessions_created counts genuinely new sessions).
+    - retrieve() returns the registered session — a StripeObject with
+      status "open" and payment_status "unpaid" until a scenario moves
+      it with test_set() (e.g. status "expired", or "complete"/"paid").
+      Unknown ids raise, as before, so a scenario that needs a session
+      the registry does not know about must still patch retrieve.
+    """
+
+    _by_id = {}
+    _by_idempotency_key = {}
+    create_calls = 0
+    sessions_created = 0
+
     @staticmethod
     def create(**kwargs):
+        _Session.create_calls += 1
         capture = os.environ.get("FAKE_STRIPE_CAPTURE")
         if capture:
             with open(capture, "w") as f:
                 json.dump(kwargs, f)
-        return StripeObject({
-            "id": "cs_test_fake123",
-            "url": "https://checkout.stripe.com/c/pay/cs_test_fake123"})
+        key = kwargs.get("idempotency_key")
+        if key and key in _Session._by_idempotency_key:
+            return _Session._by_idempotency_key[key]
+        _Session.sessions_created += 1
+        sid = "cs_test_fake%d" % _Session.sessions_created
+        item = (kwargs.get("line_items") or [{}])[0]
+        price = item.get("price_data") or {}
+        session = StripeObject({
+            "id": sid,
+            "url": "https://checkout.stripe.com/c/pay/" + sid,
+            "status": "open",
+            "payment_status": "unpaid",
+            "currency": price.get("currency", "usd"),
+            "amount_total": (price.get("unit_amount") or 0) * item.get("quantity", 1),
+            "payment_intent": None,
+            "metadata": kwargs.get("metadata") or {},
+        })
+        _Session._by_id[sid] = session
+        if key:
+            _Session._by_idempotency_key[key] = session
+        return session
 
     @staticmethod
     def retrieve(session_id):
+        if session_id in _Session._by_id:
+            return _Session._by_id[session_id]
         raise RuntimeError(
-            "fake stripe: checkout.Session.retrieve is not configured — "
-            "the scenario must patch it (see scenario_reconcile)")
+            "fake stripe: checkout.Session.retrieve is not configured for "
+            "%r — the scenario must patch it (see scenario_reconcile)"
+            % (session_id,))
+
+    @staticmethod
+    def test_set(session_id, **fields):
+        """Move a registered session through its lifecycle in a test."""
+        session = _Session._by_id[session_id]
+        for name, value in fields.items():
+            session[name] = value
+        return session
 
 
 class _Checkout:
