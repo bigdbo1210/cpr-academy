@@ -730,6 +730,11 @@ def scenario_paidpending():
           abandoned is not None and abandoned["status"] == "PENDING_PAYMENT"
           and bool(abandoned.get("abandoned_session_closed_at")),
           f"stamp={abandoned and abandoned.get('abandoned_session_closed_at')}")
+    page = client.get("/my").get_data(as_text=True)
+    check("paidpending: My Courses marks the duplicate as superseded",
+          "Superseded — you already have this course" in page)
+    check("paidpending: no card invites checkout for the superseded duplicate",
+          "complete checkout to activate" not in page)
 
 
 def scenario_renewal():

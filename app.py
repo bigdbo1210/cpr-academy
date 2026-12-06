@@ -1185,16 +1185,30 @@ def my_courses():
     student = current_student(store)
     if not student:
         return render_template("my.html", student=None, rows=[])
+    paid_course_ids = {e["course_id"] for e in store["enrollments"]
+                       if e["student_id"] == student["id"]
+                       and e["status"] in PAID_ENROLLMENT_STATUSES}
     rows = []
     for e in store["enrollments"]:
         if e["student_id"] == student["id"]:
             booking = next((b for b in store["bookings"] if b["enrollment_id"] == e["id"]), None)
             _course = find_course(e["course_id"])
             _renewal = renewal_state(e)
+            # A pending enrollment superseded by a paid enrollment for the
+            # same course (the ENR-205777 pattern) must never invite the
+            # student to complete checkout for it — its session is closed
+            # and the paid enrollment is the one that counts. (Priority 1
+            # Final QA Review, item 1, Dec 5, 2026.)
+            _superseded = (e["status"] == "PENDING_PAYMENT"
+                           and e["course_id"] in paid_course_ids)
+            _label = ("Superseded — you already have this course; "
+                      "your paid enrollment is the one that counts"
+                      if _superseded else
+                      STATUS_LABELS.get(e["status"], e["status"]))
             rows.append({"e": e, "course": _course, "workflow": course_workflow(_course),
                          "license": license_of(store, e),
                          "total": 0 if (direct_booking(_course) or course_workflow(_course) in ("aha_blended", "aha_online")) else len(course_modules(_course)),
-                         "label": STATUS_LABELS.get(e["status"], e["status"]), "booking": booking,
+                         "label": _label, "booking": booking,
                          "credential_expires": _renewal["expires"],
                          "renewal_eligible": _renewal["eligible"],
                          "renewal_opens": _renewal["opens"]})
