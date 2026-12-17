@@ -210,6 +210,16 @@ COURSES = [
      "tag": "Online course — no hands-on skills session",
      "credential": "A Don't Be Ordinary CPR, AED & First Aid Training, LLC online course-completion certificate with a unique verification code. This is not an AHA eCard.",
      "blurb": "Focused AED training: how an AED works, pad placement, safety, special situations, and confident, fast response when someone collapses."},
+    {"id": "heartsaver-k12-fa", "name": "Heartsaver First Aid CPR AED for K-12 Schools (Bundled)", "price": 142, "bank": "cpr", "workflow": "blended",
+     "includes": ["Online course", "eBook", "In-person skills assessment", "AHA eCard"],
+     "tag": "Blended learning — online portion + hands-on skills session",
+     "credential": "Your official American Heart Association Heartsaver eCard (valid two years), issued through the authorized AHA pathway after you complete the online course and pass your hands-on skills session. The $142 includes the online course, the course eBook, the skills session, and the eCard — no additional charge.",
+     "blurb": "Heartsaver® First Aid CPR AED for K-12 Schools is the AHA course built for K-12 school communities — students, faculty, and staff. It teaches first aid, CPR, and how to use an AED, with the child and infant CPR AED topics schools need. This listing is for K-12 students, faculty, and staff only. This listing includes the online course, the Heartsaver course eBook (included, and required course material), your hands-on skills session with an AHA Instructor, and your AHA eCard — all included in the $142 price. All included — online course, eBook, in-person skills assessment, and eCard. One price. Nothing to buy after."},
+    {"id": "heartsaver-k12-cpr", "name": "Heartsaver CPR AED for K-12 Schools (Bundled)", "price": 138, "bank": "cpr", "workflow": "blended",
+     "includes": ["Online course", "eBook", "In-person skills assessment", "AHA eCard"],
+     "tag": "Blended learning — online portion + hands-on skills session",
+     "credential": "Your official American Heart Association Heartsaver eCard (valid two years), issued through the authorized AHA pathway after you complete the online course and pass your hands-on skills session. The $138 includes the online course, the course eBook, the skills session, and the eCard — no additional charge.",
+     "blurb": "Heartsaver® CPR AED for K-12 Schools is the AHA course built for K-12 school communities — students, faculty, and staff. It teaches CPR and how to use an AED, including child and infant CPR AED. This listing is for K-12 students, faculty, and staff only. This listing includes the online course, the Heartsaver course eBook (included, and required course material), your hands-on skills session with an AHA Instructor, and your AHA eCard — all included in the $138 price. All included — online course, eBook, in-person skills assessment, and eCard. One price. Nothing to buy after."},
     {"id": "babysitter", "name": "Babysitters & Nanny (Blended)", "price": 156, "bank": "knowledge", "workflow": "blended",
      "includes": ["Online course", "Hands-on skills session", "Course-completion certificate"],
      "tag": "Blended learning — online portion + hands-on skills session",
@@ -250,6 +260,8 @@ HOW_IT_WORKS = {
     "heartsaver-cpr-aed-es": "(1) Enroll and pay $54 — the price includes your official Heartsaver CPR AED Online course in Spanish (2020 guidelines version) and your enrollment. There is no hands-on skills session with Don't Be Ordinary CPR in this listing. (2) Your course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association. (3) Complete the online course at eLearning.heart.org. (4) Arrange your hands-on skills session with a Spanish-speaking AHA Instructor in your area and pass the hands-on practice and skills testing. (5) That instructor issues your official AHA Heartsaver eCard, valid for two years.",
     "heartsaver-cpr-aed": "(1) Complete the online modules in order — adult CPR and AED first, then child and infant add-ons — and pass the 15-question assessment (80% to pass). Your Heartsaver course eBook is included with your enrollment and is required course material. (2) Book your hands-on skills session — it is included in your price. (3) Your instructor verifies your skills in person — then your official AHA eCard is issued through the American Heart Association.",
     "pediatric": "(1) Complete the online modules in order and pass the 15-question assessment (80% to pass). Your Heartsaver course eBook is included with your enrollment and is required course material. (2) Book your hands-on skills session — it is included in your price. (3) Your instructor verifies your skills in person, including child and infant CPR — then your official AHA eCard is issued through the American Heart Association.",
+    "heartsaver-k12-fa": "(1) Complete the online modules in order — the CPR AED modules first, then the first aid modules — and pass the course assessment. Your Heartsaver course eBook is included with your enrollment and is required course material. (2) Book your hands-on skills session — it is included in your price. (3) Your instructor verifies your skills in person — then your official AHA eCard is issued through the American Heart Association.",
+    "heartsaver-k12-cpr": "(1) Complete the online modules in order — adult CPR and AED first, then child and infant add-ons — and pass the course assessment. Your Heartsaver course eBook is included with your enrollment and is required course material. (2) Book your hands-on skills session — it is included in your price. (3) Your instructor verifies your skills in person — then your official AHA eCard is issued through the American Heart Association.",
     "heartsaver-combined": "(1) Complete the online modules in order — the CPR AED modules first, then the first aid modules — and pass the 30-question assessment (80% to pass). Your Heartsaver course eBook is included with your enrollment and is required course material. (2) Book your hands-on skills session — it is included in your price. (3) Your instructor verifies your skills in person — then your official AHA eCard is issued through the American Heart Association.",
     "first-aid": "(1) Complete the online modules in order and pass the 15-question assessment (80% to pass). (2) Once you have completed the course requirements, your official AHA Heartsaver First Aid eCard is issued through the American Heart Association.",
     "aed": "(1) Complete the online modules in order and pass the 10-question assessment (80% to pass). This course is completed entirely online — there is no hands-on skills session or skills assessment. (2) Once you pass the assessment, your certificate is issued here.",
@@ -271,6 +283,8 @@ PREREQUISITES = {
     "heartsaver-cpr-aed-es": "None. You need internet access to complete the online course at eLearning.heart.org, and access to a Spanish-speaking AHA Instructor in your area for the hands-on skills session (not included in this listing).",
     "heartsaver-cpr-aed": "None.",
     "pediatric": "None. Designed for childcare providers, teachers, coaches, and parents.",
+    "heartsaver-k12-fa": "None. Open to K-12 school students, faculty, and staff only.",
+    "heartsaver-k12-cpr": "None. Open to K-12 school students, faculty, and staff only.",
     "heartsaver-combined": "None.",
     "first-aid": "None.",
     "aed": "None.",
@@ -314,7 +328,7 @@ def is_official(course):
 # remaining courses are developed by Don't Be Ordinary CPR and carry the
 # independent-course wording.
 OFFICIAL_LANGUAGE_IDS = OFFICIAL_COURSES | {"heartsaver-cpr-aed", "pediatric", "heartsaver-combined", "first-aid", "acls", "pals",
-                                            "bls-es", "heartsaver-fa-cpr-aed-es", "heartsaver-cpr-aed-es"}
+                                            "bls-es", "heartsaver-fa-cpr-aed-es", "heartsaver-cpr-aed-es", "heartsaver-k12-fa", "heartsaver-k12-cpr"}
 
 def is_official_language(course):
     return course["id"] in OFFICIAL_LANGUAGE_IDS
