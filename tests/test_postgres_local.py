@@ -173,7 +173,7 @@ def main():
             "id": "evt_pg_conc", "type": "checkout.session.completed",
             "data": {"object": {
                 "id": pend["stripe_session_id"], "payment_status": "paid",
-                "currency": "usd", "amount_total": 8300,
+                "currency": "usd", "amount_total": 12800,
                 "payment_intent": "pi_pg_fake",
                 "metadata": {"enrollment_id": pend["id"],
                              "course_id": "bls-skills"}}}}
@@ -298,7 +298,7 @@ def main():
             "id": "evt_pg_dup", "type": "checkout.session.completed",
             "data": {"object": {
                 "id": pend_bls["stripe_session_id"], "payment_status": "paid",
-                "currency": "usd", "amount_total": 17300,
+                "currency": "usd", "amount_total": 18300,
                 "payment_intent": "pi_pg_fake",
                 "metadata": {"enrollment_id": pend_bls["id"],
                              "course_id": "bls"}}}}
@@ -327,7 +327,7 @@ def main():
         def fake_retrieve(session_id):
             return fake_stripe.StripeObject({
                 "id": session_id, "payment_status": "paid", "currency": "usd",
-                "amount_total": 8300, "payment_intent": "pi_pg_fake",
+                "amount_total": 12800, "payment_intent": "pi_pg_fake",
                 "metadata": {"enrollment_id": holder.get("eid", ""),
                              "course_id": "bls-skills"}})
 
@@ -389,7 +389,7 @@ def main():
             "id": "evt_pg_lifecycle", "type": "checkout.session.completed",
             "data": {"object": {
                 "id": target["stripe_session_id"], "payment_status": "paid",
-                "currency": "usd", "amount_total": 10700,
+                "currency": "usd", "amount_total": 7300,
                 "payment_intent": "pi_pg_fake",
                 "metadata": {"enrollment_id": target["id"],
                              "course_id": "first-aid"}}}}

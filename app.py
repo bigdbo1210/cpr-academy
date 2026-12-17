@@ -1,13 +1,18 @@
 """
 Don't Be Ordinary CPR, AED & First Aid Training, LLC — course platform.
 
-Students enroll, learn online, pass a quiz, and receive an ONLINE COURSE
-COMPLETION certificate with a public verification code. That is milestone
-one, and it is NOT a certification card. Milestone two is the in-person
-hands-on skills session: only the instructor can mark skills passed,
-after which the student's record shows skills verified by the instructor.
-Official credentials are issued by Don't Be Ordinary CPR through its
-normal business process — this demo never fabricates a credential.
+For the American Heart Association courses (BLS, Heartsaver, ACLS, PALS,
+and the BLS Instructor course), the only credential this Academy stands
+behind is the official AHA eCard, issued through the AHA Training Center
+pathway. The online portion of those courses is AHA's own (eLearning /
+Training Central): the student uploads the AHA completion certificate
+here, the instructor verifies it, and the in-person hands-on skills
+session follows — only the instructor can mark skills passed. The
+Academy issues NO completion certificate of its own for AHA courses
+(Derrick's directive, 2026-12-16). An Academy course-completion
+certificate with a public verification code remains only for the
+Academy's own non-AHA courses. This platform never fabricates a
+credential.
 
 Run:  flask --app app run   (or: python app.py)
 Instructor login: username ddennis; password set via ACADEMY_INSTRUCTOR_PASSWORD.
@@ -156,34 +161,41 @@ INSTRUCTOR_PASSWORD = os.environ.get("ACADEMY_INSTRUCTOR_PASSWORD", "academy123"
 # -----------------------------
 
 COURSES = [
-    {"id": "bls", "name": "BLS Provider (Blended)", "price": 173, "bank": "cpr", "workflow": "aha_blended",
+    {"id": "bls", "name": "BLS Provider (Bundled)", "price": 183, "bank": "cpr", "workflow": "aha_blended",
      "tag": "Blended learning — HeartCode online portion + hands-on skills session",
-     "blurb": "HeartCode BLS Online is the online portion of BLS blended learning that will adequately prepare students for hands-on practice and testing of BLS skills. It uses a variety of eLearning assets such as dramatizations, animations, self-directed learning, and interactive activities to teach students BLS knowledge and skills. This listing includes the HeartCode BLS Online license, the BLS Provider Manual eBook (included, and required course material), your hands-on skills session with an AHA Instructor, and your AHA BLS Provider eCard — all included in the $173 price, with no extra charge for the skills session or eCard."},
-    {"id": "bls-skills", "name": "BLS Skills Check-Off", "price": 83, "bank": "cpr", "workflow": "skills_only",
+     "blurb": "HeartCode BLS Online is the online portion of BLS blended learning that will adequately prepare students for hands-on practice and testing of BLS skills. It uses a variety of eLearning assets such as dramatizations, animations, self-directed learning, and interactive activities to teach students BLS knowledge and skills. This listing includes the HeartCode BLS Online license, the BLS Provider Manual eBook (included, and required course material), your hands-on skills session with an AHA Instructor, and your AHA BLS Provider eCard — all included in the $183 price, with no extra charge for the skills session or eCard. All included — online course, eBook, in-person skills assessment, and eCard. One price. Nothing to buy after."},
+    {"id": "bls-skills", "name": "BLS Skills Check-Off", "price": 128, "bank": "cpr", "workflow": "skills_only",
      "tag": "Hands-on skills session only",
-     "blurb": "This is the hands-on skills session for HeartCode BLS blended learning. HeartCode BLS Online is the online portion of BLS blended learning that will adequately prepare students for hands-on practice and testing of BLS skills. If you have already completed HeartCode BLS Online on your own, book this session to complete your hands-on practice and skills testing with an AHA Instructor. Successful completion of both a HeartCode Online course and a hands-on skills session is required to receive an American Heart Association course completion eCard, valid for two years. No online license and no eBook are included with this session."},
-    {"id": "acls", "name": "ACLS (Blended)", "price": 328, "bank": "cpr", "workflow": "aha_online",
+     "credential": "Your official AHA BLS Provider eCard (valid two years). The $128 includes the hands-on skills session and the eCard, issued through the authorized AHA pathway after we verify your official online completion and you pass the hands-on skills session. No online license and no eBook are included.",
+     "blurb": "This is the hands-on skills session for HeartCode BLS blended learning. HeartCode BLS Online is the online portion of BLS blended learning that will adequately prepare students for hands-on practice and testing of BLS skills. If you have already completed HeartCode BLS Online on your own, book this session to complete your hands-on practice and skills testing with an AHA Instructor. Successful completion of both a HeartCode Online course and a hands-on skills session is required to receive an American Heart Association course completion eCard, valid for two years. No online license and no eBook are included with this session. Skills assessment and eCard included. One price."},
+    {"id": "heartsaver-skills", "name": "Heartsaver Skills Check-Off", "price": 141, "bank": "cpr", "workflow": "skills_only",
+     "tag": "Hands-on skills session only",
+     "credential": "Your official AHA Heartsaver eCard (valid two years). The $141 includes the hands-on skills session and the eCard, issued through the authorized AHA pathway after we verify your official online completion and you pass the hands-on skills session. No online license and no eBook are included.",
+     "blurb": "This is the hands-on skills session for Heartsaver blended learning. Heartsaver Online is the online portion of Heartsaver blended learning that will adequately prepare students for hands-on practice and testing of skills. If you have already completed a Heartsaver Online course on your own (Heartsaver CPR AED or Heartsaver First Aid CPR AED), book this session to complete your hands-on practice and skills testing with an AHA Instructor. Successful completion of both a Heartsaver Online course and a hands-on skills session is required to receive an American Heart Association course completion eCard, valid for two years. No online license and no eBook are included with this session. Skills assessment and eCard included. One price."},
+    {"id": "acls", "name": "ACLS (Bundled)", "price": 364, "bank": "cpr", "workflow": "aha_online",
      "tag": "Blended learning — HeartCode online portion + hands-on skills session",
-     "blurb": "HeartCode ACLS Online is the online portion of ACLS blended learning that will prepare students for hands-on practice and testing of skills. It uses a personalized adaptive algorithm that sets learners on the most efficient path to ACLS mastery. Students follow a continuously adapting learning path that is personalized by their own inputs: their performance, and their self-reported confidence level related to each probe. The course content is presented in the form of self-directed learning content, probes, and cognitive assessment activities. This listing includes the HeartCode ACLS Online license (the ACLS Provider Manual eBook is included inside the HeartCode course — nothing extra to buy), your hands-on skills session with an AHA Instructor, and your AHA ACLS Provider eCard — all included in the $328 price, with no extra charge for the skills session or eCard."},
-    {"id": "pals", "name": "PALS (Blended)", "price": 328, "bank": "cpr", "workflow": "aha_online",
+     "credential": "Your official American Heart Association ACLS Provider eCard (valid two years), issued through the authorized AHA pathway after you complete the included HeartCode ACLS online course and pass your hands-on skills session. The $364 includes the online license (with the ACLS Provider Manual eBook inside the HeartCode course), the skills session, and the eCard — no additional charge.",
+     "blurb": "HeartCode ACLS Online is the online portion of ACLS blended learning that will prepare students for hands-on practice and testing of skills. It uses a personalized adaptive algorithm that sets learners on the most efficient path to ACLS mastery. Students follow a continuously adapting learning path that is personalized by their own inputs: their performance, and their self-reported confidence level related to each probe. The course content is presented in the form of self-directed learning content, probes, and cognitive assessment activities. This listing includes the HeartCode ACLS Online license (the ACLS Provider Manual eBook is included inside the HeartCode course — nothing extra to buy), your hands-on skills session with an AHA Instructor, and your AHA ACLS Provider eCard — all included in the $364 price, with no extra charge for the skills session or eCard. All included — online course, eBook, in-person skills assessment, and eCard. One price. Nothing to buy after."},
+    {"id": "pals", "name": "PALS (Bundled)", "price": 373, "bank": "cpr", "workflow": "aha_online",
      "tag": "Blended learning — HeartCode online portion + hands-on skills session",
-     "blurb": "HeartCode PALS Online is the online portion of PALS blended learning that will prepare students for hands-on practice and testing of PALS skills. It uses a personalized adaptive algorithm that sets students on the most efficient path to PALS mastery. Students follow a continuously adapting learning path that is personalized by their own inputs: their performance, and their self-reported confidence level related to each probe. The course content is presented in the form of self-directed learning content, probes, and cognitive assessment activities. This listing includes the HeartCode PALS Online license (the PALS Provider Manual eBook is included inside the HeartCode course — nothing extra to buy), your hands-on skills session with an AHA Instructor, and your AHA PALS Provider eCard — all included in the $328 price, with no extra charge for the skills session or eCard."},
-    {"id": "heartsaver-cpr-aed", "name": "Heartsaver CPR AED (Blended)", "price": 169, "bank": "cpr", "workflow": "blended",
+     "credential": "Your official American Heart Association PALS Provider eCard (valid two years), issued through the authorized AHA pathway after you complete the included HeartCode PALS online course and pass your hands-on skills session. The $373 includes the online license (with the PALS Provider Manual eBook inside the HeartCode course), the skills session, and the eCard — no additional charge.",
+     "blurb": "HeartCode PALS Online is the online portion of PALS blended learning that will prepare students for hands-on practice and testing of PALS skills. It uses a personalized adaptive algorithm that sets students on the most efficient path to PALS mastery. Students follow a continuously adapting learning path that is personalized by their own inputs: their performance, and their self-reported confidence level related to each probe. The course content is presented in the form of self-directed learning content, probes, and cognitive assessment activities. This listing includes the HeartCode PALS Online license (the PALS Provider Manual eBook is included inside the HeartCode course — nothing extra to buy), your hands-on skills session with an AHA Instructor, and your AHA PALS Provider eCard — all included in the $373 price, with no extra charge for the skills session or eCard. All included — online course, eBook, in-person skills assessment, and eCard. One price. Nothing to buy after."},
+    {"id": "heartsaver-cpr-aed", "name": "Heartsaver CPR AED (Bundled)", "price": 163, "bank": "cpr", "workflow": "blended",
      "tag": "Blended learning — online portion + hands-on skills session",
-     "credential": "Your official American Heart Association Heartsaver eCard (valid two years), issued through the authorized AHA pathway after you complete the online course and pass your hands-on skills session. The $169 includes the online course, the course eBook, the skills session, and the eCard — no additional charge.",
-     "blurb": "Heartsaver® CPR AED Online is a self-directed course that provides the highest quality training in the lifesaving skills of CPR and how to use an AED. This course is designed for anyone with little or no medical training who needs CPR training and a course completion card for job, regulatory (eg, OSHA), or other requirements. Heartsaver courses can also be taken by anyone who wants to be prepared to act in an emergency. This listing includes the online course, the Heartsaver course eBook (included, and required course material), your hands-on skills session with an AHA Instructor, and your AHA eCard — all included in the $169 price."},
+     "credential": "Your official American Heart Association Heartsaver eCard (valid two years), issued through the authorized AHA pathway after you complete the online course and pass your hands-on skills session. The $163 includes the online course, the course eBook, the skills session, and the eCard — no additional charge.",
+     "blurb": "Heartsaver® CPR AED Online is a self-directed course that provides the highest quality training in the lifesaving skills of CPR and how to use an AED. This course is designed for anyone with little or no medical training who needs CPR training and a course completion card for job, regulatory (eg, OSHA), or other requirements. Heartsaver courses can also be taken by anyone who wants to be prepared to act in an emergency. This listing includes the online course, the Heartsaver course eBook (included, and required course material), your hands-on skills session with an AHA Instructor, and your AHA eCard — all included in the $163 price. All included — online course, eBook, in-person skills assessment, and eCard. One price. Nothing to buy after."},
     {"id": "pediatric", "name": "Heartsaver Pediatric (Blended)", "price": 169, "bank": "cpr", "workflow": "blended",
      "tag": "Blended learning — online portion + hands-on skills session",
      "credential": "Your official American Heart Association Heartsaver eCard (valid two years), issued through the authorized AHA pathway after you complete the online course and pass your hands-on skills session. The $169 includes the online course, the course eBook, the skills session, and the eCard — no additional charge.",
      "blurb": "Heartsaver® Pediatric First Aid CPR AED Online is a self-directed course that provides the highest quality training in the lifesaving skills of first aid, CPR, and how to use an AED. The course is intended for those involved in childcare who must be prepared to respond to illnesses and injuries in a child or infant in the first few minutes until professional help arrives. This listing includes the online course, the Heartsaver course eBook (included, and required course material), your hands-on skills session with an AHA Instructor, and your AHA eCard — all included in the $169 price."},
-    {"id": "heartsaver-combined", "name": "Heartsaver First Aid CPR AED (Blended)", "price": 160, "bank": "cpr", "workflow": "blended",
+    {"id": "heartsaver-combined", "name": "Heartsaver First Aid CPR AED (Bundled)", "price": 168, "bank": "cpr", "workflow": "blended",
      "tag": "Blended learning — online portion + hands-on skills session",
-     "credential": "Your official American Heart Association Heartsaver eCard (valid two years), issued through the authorized AHA pathway after you complete the online course and pass your hands-on skills session. The $160 includes the online course, the course eBook, the skills session, and the eCard — no additional charge.",
-     "blurb": "The complete Heartsaver package in one course: Heartsaver First Aid together with Heartsaver CPR AED — first aid, CPR, and AED training for adults, children, and infants, in a single enrollment instead of two separate courses. It is designed for anyone with little or no medical training who needs the full course completion card for job, regulatory (eg, OSHA), or other requirements, and for anyone who wants to be prepared to act in an emergency. This listing includes the online course, the Heartsaver course eBook (included, and required course material), your hands-on skills session with an AHA Instructor, and your AHA eCard — all included in the $160 price."},
-    {"id": "first-aid", "name": "Heartsaver First Aid", "price": 107, "bank": "knowledge", "workflow": "blended",
+     "credential": "Your official American Heart Association Heartsaver eCard (valid two years), issued through the authorized AHA pathway after you complete the online course and pass your hands-on skills session. The $168 includes the online course, the course eBook, the skills session, and the eCard — no additional charge.",
+     "blurb": "The complete Heartsaver package in one course: Heartsaver First Aid together with Heartsaver CPR AED — first aid, CPR, and AED training for adults, children, and infants, in a single enrollment instead of two separate courses. It is designed for anyone with little or no medical training who needs the full course completion card for job, regulatory (eg, OSHA), or other requirements, and for anyone who wants to be prepared to act in an emergency. This listing includes the online course, the Heartsaver course eBook (included, and required course material), your hands-on skills session with an AHA Instructor, and your AHA eCard — all included in the $168 price. All included — online course, eBook, in-person skills assessment, and eCard. One price. Nothing to buy after."},
+    {"id": "first-aid", "name": "Heartsaver First Aid (Online-Only)", "price": 73, "bank": "knowledge", "workflow": "blended",
      "tag": "Online course — no hands-on skills session",
-     "credential": "Your official American Heart Association Heartsaver First Aid eCard (valid two years), issued through the authorized AHA pathway once you complete the course requirements. The $107 includes the online course and the eCard — no additional charge.",
-     "blurb": "Heartsaver® First Aid Online is a self-directed course that provides students the highest quality training in the lifesaving skills of first aid. This course is designed for anyone with little or no medical training who needs first aid training and a course completion card for job, regulatory (eg, OSHA), or other requirements. Heartsaver courses can also be taken by anyone who wants to be prepared to act in an emergency. This listing includes the online course and your AHA eCard — all included in the $107 price."},
+     "credential": "Your official American Heart Association Heartsaver First Aid eCard (valid two years), issued through the authorized AHA pathway once you complete the course requirements. The $73 includes the online course and the course eBook — no additional charge.",
+     "blurb": "Heartsaver® First Aid Online is a self-directed course that provides students the highest quality training in the lifesaving skills of first aid. This course is designed for anyone with little or no medical training who needs first aid training and a course completion card for job, regulatory (eg, OSHA), or other requirements. Heartsaver courses can also be taken by anyone who wants to be prepared to act in an emergency. This listing includes the online course and the Heartsaver course eBook (included, and required course material) — all included in the $73 price. All included — online course and eBook. One price. Nothing to buy after."},
     {"id": "aed", "name": "AED Training", "price": 104, "bank": "cpr", "workflow": "blended",
      "tag": "Online course — no hands-on skills session",
      "credential": "A Don't Be Ordinary CPR, AED & First Aid Training, LLC online course-completion certificate with a unique verification code. This is not an AHA eCard.",
@@ -191,31 +203,43 @@ COURSES = [
     {"id": "babysitter", "name": "Babysitters & Nanny (Blended)", "price": 166, "bank": "knowledge", "workflow": "blended",
      "tag": "Blended learning — online portion + hands-on skills session",
      "blurb": "Safety, first aid, and emergency confidence for the people families trust with their children — the skills babysitters and nannies actually use on the job."},
-    {"id": "shaken-baby", "name": "Shaken Baby Prevention", "price": 99, "bank": "knowledge",
-     "workflow": "online_only",
-     "tag": "Online course — no hands-on skills session",
-     "blurb": "Recognize, prevent, and respond to abusive head trauma — required knowledge for childcare professionals, foster and kinship caregivers, and parents."},
     {"id": "osha", "name": "Heartsaver Bloodborne Pathogens", "price": 93, "bank": "knowledge", "workflow": "online_only",
      "tag": "Online course — no hands-on skills session",
      "blurb": "Heartsaver® Bloodborne Pathogens is designed to meet Occupational Safety and Health Administration (OSHA) requirements for bloodborne pathogens training when paired with site-specific instruction. Bloodborne Pathogens Online is a self-directed course that uses interactive lessons to teach you comprehensive skills for protecting, acting, cleaning, and telling as it relates to practical application for dealing with bloodborne pathogens. Bloodborne pathogens training is an annual requirement — plan to retake it each year."},
-    {"id": "instructor", "name": "BLS Instructor Course (Blended)", "price": 619, "bank": "knowledge", "workflow": "blended",
+    {"id": "instructor", "name": "BLS Instructor Course (Blended)", "price": 654, "bank": "knowledge", "workflow": "blended",
      "tag": "Blended learning — BLS Instructor Essentials online portion + in-person instructor session",
-     "blurb": "Teach what you know. This is the American Heart Association BLS Instructor pathway — BLS Instructor Essentials, coaching practice, and monitored teaching — the route to leading BLS classes of your own. The $619 price includes the printed BLS Instructor manual."},
+     "credential": "Your official American Heart Association BLS Instructor eCard, issued through the AHA Training Center pathway after you complete BLS Instructor Essentials online, your in-person instructor session, and monitored teaching. This course earns the AHA Instructor eCard — the Academy does not issue a completion certificate for it.",
+     "blurb": "Teach what you know. This is the American Heart Association BLS Instructor pathway — BLS Instructor Essentials, coaching practice, and monitored teaching — the route to leading BLS classes of your own. The $654 price includes the printed BLS Instructor manual. All included — online course, eBook, in-person skills assessment, and eCard. One price. Nothing to buy after."},
+    {"id": "bls-es", "name": "HeartCode BLS — Spanish", "price": 73, "bank": "cpr", "workflow": "aha_online",
+     "tag": "Online course in Spanish — eLearning only; hands-on skills completed with a Spanish-speaking instructor elsewhere",
+     "credential": "Your official American Heart Association BLS Provider eCard (valid two years), issued through the authorized AHA pathway by the Spanish-speaking AHA Instructor who completes your hands-on skills session. This listing covers the online course and the eBook only — the hands-on skills session is completed separately and is not included in the $73 price.",
+     "blurb": "HeartCode BLS Online — taken in Spanish. Spanish is selected in the course's own language menu, and the translated BLS Provider Manual eBook is included for the language selected. This listing is the online course only: your course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association — and you complete it at eLearning.heart.org. The hands-on skills session is NOT included and is not taught by Don't Be Ordinary CPR: you complete your hands-on practice and skills testing with a Spanish-speaking AHA Instructor in your area, and that instructor issues your official AHA BLS Provider eCard. All included — online course and eBook. One price. Nothing to buy after."},
+    {"id": "heartsaver-fa-cpr-aed-es", "name": "Heartsaver First Aid CPR AED Online — Spanish", "price": 58, "bank": "cpr", "workflow": "aha_online",
+     "tag": "Online course in Spanish — eLearning only; hands-on skills completed with a Spanish-speaking instructor elsewhere",
+     "credential": "Your official American Heart Association Heartsaver eCard (valid two years), issued through the authorized AHA pathway by the Spanish-speaking AHA Instructor who completes your hands-on skills session. This listing covers the online course only — the hands-on skills session is completed separately and is not included in the $58 price.",
+     "blurb": "Heartsaver® First Aid CPR AED Online — Spanish version (product 20-1471, 2020 guidelines). A self-directed course, taken entirely in Spanish, that provides the highest quality training in first aid, CPR, and how to use an AED. This listing is the online course only: your course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association — and you complete it at eLearning.heart.org. The hands-on skills session is NOT included and is not taught by Don't Be Ordinary CPR: you complete your hands-on practice and skills testing with a Spanish-speaking AHA Instructor in your area, and that instructor issues your official AHA Heartsaver eCard. All included — online course. One price. Nothing to buy after."},
+    {"id": "heartsaver-cpr-aed-es", "name": "Heartsaver CPR AED Online — Spanish", "price": 54, "bank": "cpr", "workflow": "aha_online",
+     "tag": "Online course in Spanish — eLearning only; hands-on skills completed with a Spanish-speaking instructor elsewhere",
+     "credential": "Your official American Heart Association Heartsaver eCard (valid two years), issued through the authorized AHA pathway by the Spanish-speaking AHA Instructor who completes your hands-on skills session. This listing covers the online course only — the hands-on skills session is completed separately and is not included in the $54 price.",
+     "blurb": "Heartsaver® CPR AED Online — Spanish version (product 20-1470, 2020 guidelines). A self-directed course, taken entirely in Spanish, that provides the highest quality training in the lifesaving skills of CPR and how to use an AED. This listing is the online course only: your course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association — and you complete it at eLearning.heart.org. The hands-on skills session is NOT included and is not taught by Don't Be Ordinary CPR: you complete your hands-on practice and skills testing with a Spanish-speaking AHA Instructor in your area, and that instructor issues your official AHA Heartsaver eCard. All included — online course. One price. Nothing to buy after."},
 ]
 HOW_IT_WORKS = {
-    "bls": "(1) Pay $173 — the price includes your official HeartCode BLS online license, the BLS Provider Manual eBook (included and required), your hands-on skills session, and your AHA BLS Provider eCard; there is no additional charge for the skills session or the eCard. (2) Once your payment is confirmed by our server, your unique HeartCode access code appears in My Courses. (3) Complete the official AHA online course at eLearning.heart.org. (4) Upload your AHA completion certificate here — your instructor verifies it through the official AHA verification service. (5) Book your included hands-on skills session. (6) Pass the hands-on practice and skills testing; your roster is submitted through our Training Site arrangement, and your official eCard is issued.",
-    "acls": "(1) Enroll and pay $328 — the price includes your official HeartCode ACLS Online license (the ACLS Provider Manual eBook is included inside the HeartCode course), your hands-on skills session, and your AHA ACLS Provider eCard; there is no additional charge for the skills session or the eCard. (2) Your HeartCode ACLS Online course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association. (3) Complete the online course at eLearning.heart.org: self-directed learning content, probes, and cognitive assessment activities, including the course exam (84% to pass). (4) Book your included hands-on skills session with an AHA Instructor and pass the hands-on practice and skills testing. (5) Your official AHA ACLS Provider eCard is issued once you have successfully completed both parts — the online course and the hands-on skills session — and is valid for two years.",
-    "pals": "(1) Enroll and pay $328 — the price includes your official HeartCode PALS Online license (the PALS Provider Manual eBook is included inside the HeartCode course), your hands-on skills session, and your AHA PALS Provider eCard; there is no additional charge for the skills session or the eCard. (2) Your HeartCode PALS Online course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association. (3) Complete the online course at eLearning.heart.org: the PALS precourse self-assessment, self-directed learning content, probes, and cognitive assessment activities, including the course exam (84% to pass). (4) Book your included hands-on skills session with an AHA Instructor and pass the hands-on practice and skills testing. (5) Your official AHA PALS Provider eCard is issued once you have successfully completed both parts — the online course and the hands-on skills session — and is valid for two years.",
-    "bls-skills": "This is the hands-on finish for students who already completed the official AHA HeartCode BLS online course on their own. Enroll, book your hands-on skills session, and upload your official AHA completion certificate — your instructor verifies the completion record before skills testing. Pass the hands-on skills session and your official AHA BLS Provider eCard is issued through the authorized pathway. The $83 covers the skills session and the eCard process; no online license is included or charged, and no eBook is included.",
+    "bls": "(1) Pay $183 — the price includes your official HeartCode BLS online license, the BLS Provider Manual eBook (included and required), your hands-on skills session, and your AHA BLS Provider eCard; there is no additional charge for the skills session or the eCard. (2) Once your payment is confirmed by our server, your unique HeartCode access code appears in My Courses. (3) Complete the official AHA online course at eLearning.heart.org. (4) Upload your AHA completion certificate here — your instructor verifies it through the official AHA verification service. (5) Book your included hands-on skills session. (6) Pass the hands-on practice and skills testing; your roster is submitted through our Training Site arrangement, and your official eCard is issued.",
+    "acls": "(1) Enroll and pay $364 — the price includes your official HeartCode ACLS Online license (the ACLS Provider Manual eBook is included inside the HeartCode course), your hands-on skills session, and your AHA ACLS Provider eCard; there is no additional charge for the skills session or the eCard. (2) Your HeartCode ACLS Online course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association. (3) Complete the online course at eLearning.heart.org: self-directed learning content, probes, and cognitive assessment activities, including the course exam (84% to pass). (4) Book your included hands-on skills session with an AHA Instructor and pass the hands-on practice and skills testing. (5) Your official AHA ACLS Provider eCard is issued once you have successfully completed both parts — the online course and the hands-on skills session — and is valid for two years.",
+    "pals": "(1) Enroll and pay $373 — the price includes your official HeartCode PALS Online license (the PALS Provider Manual eBook is included inside the HeartCode course), your hands-on skills session, and your AHA PALS Provider eCard; there is no additional charge for the skills session or the eCard. (2) Your HeartCode PALS Online course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association. (3) Complete the online course at eLearning.heart.org: the PALS precourse self-assessment, self-directed learning content, probes, and cognitive assessment activities, including the course exam (84% to pass). (4) Book your included hands-on skills session with an AHA Instructor and pass the hands-on practice and skills testing. (5) Your official AHA PALS Provider eCard is issued once you have successfully completed both parts — the online course and the hands-on skills session — and is valid for two years.",
+    "bls-skills": "This is the hands-on finish for students who already completed the official AHA HeartCode BLS online course on their own. Enroll, book your hands-on skills session, and upload your official AHA completion certificate — your instructor verifies the completion record before skills testing. Pass the hands-on skills session and your official AHA BLS Provider eCard is issued through the authorized pathway. The $128 covers the skills session and the eCard; no online license is included or charged, and no eBook is included.",
+    "heartsaver-skills": "This is the hands-on finish for students who already completed the official AHA Heartsaver online course on their own. Enroll, book your hands-on skills session, and upload your official AHA completion certificate — your instructor verifies the completion record before skills testing. Pass the hands-on skills session and your official AHA Heartsaver eCard is issued through the authorized pathway. The $141 covers the skills session and the eCard; no online license is included or charged, and no eBook is included.",
+    "bls-es": "(1) Enroll and pay $73 — the price includes your official HeartCode BLS Online license in Spanish (select Spanish in the course language menu; the translated BLS Provider Manual eBook is included for the language selected) and your enrollment. There is no hands-on skills session with Don't Be Ordinary CPR in this listing. (2) Your course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association. (3) Complete the online course at eLearning.heart.org. (4) Arrange your hands-on skills session with a Spanish-speaking AHA Instructor in your area and pass the hands-on practice and skills testing. (5) That instructor issues your official AHA BLS Provider eCard, valid for two years.",
+    "heartsaver-fa-cpr-aed-es": "(1) Enroll and pay $58 — the price includes your official Heartsaver First Aid CPR AED Online course in Spanish (2020 guidelines version) and your enrollment. There is no hands-on skills session with Don't Be Ordinary CPR in this listing. (2) Your course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association. (3) Complete the online course at eLearning.heart.org. (4) Arrange your hands-on skills session with a Spanish-speaking AHA Instructor in your area and pass the hands-on practice and skills testing. (5) That instructor issues your official AHA Heartsaver eCard, valid for two years.",
+    "heartsaver-cpr-aed-es": "(1) Enroll and pay $54 — the price includes your official Heartsaver CPR AED Online course in Spanish (2020 guidelines version) and your enrollment. There is no hands-on skills session with Don't Be Ordinary CPR in this listing. (2) Your course is assigned to you through AHA Training Central — watch your email for your course assignment from the American Heart Association. (3) Complete the online course at eLearning.heart.org. (4) Arrange your hands-on skills session with a Spanish-speaking AHA Instructor in your area and pass the hands-on practice and skills testing. (5) That instructor issues your official AHA Heartsaver eCard, valid for two years.",
     "heartsaver-cpr-aed": "(1) Complete the online modules in order — adult CPR and AED first, then child and infant add-ons — and pass the 15-question assessment (80% to pass). Your Heartsaver course eBook is included with your enrollment and is required course material. (2) Book your hands-on skills session — it is included in your price. (3) Your instructor verifies your skills in person — then your official AHA eCard is issued through the American Heart Association.",
     "pediatric": "(1) Complete the online modules in order and pass the 15-question assessment (80% to pass). Your Heartsaver course eBook is included with your enrollment and is required course material. (2) Book your hands-on skills session — it is included in your price. (3) Your instructor verifies your skills in person, including child and infant CPR — then your official AHA eCard is issued through the American Heart Association.",
     "heartsaver-combined": "(1) Complete the online modules in order — the CPR AED modules first, then the first aid modules — and pass the 30-question assessment (80% to pass). Your Heartsaver course eBook is included with your enrollment and is required course material. (2) Book your hands-on skills session — it is included in your price. (3) Your instructor verifies your skills in person — then your official AHA eCard is issued through the American Heart Association.",
     "first-aid": "(1) Complete the online modules in order and pass the 15-question assessment (80% to pass). (2) Once you have completed the course requirements, your official AHA Heartsaver First Aid eCard is issued through the American Heart Association.",
     "aed": "(1) Complete the online modules in order and pass the 10-question assessment (80% to pass). This course is completed entirely online — there is no hands-on skills session or skills assessment. (2) Once you pass the assessment, your certificate is issued here.",
     "babysitter": "(1) Complete the online modules in order and pass the 15-question assessment (80% to pass). (2) Book your hands-on skills session for practice and review with your instructor. (3) Once that session is verified, your certificate is issued here.",
-    "shaken-baby": "this course is 100% online — there is no hands-on skills session. Complete the three modules in order and pass the 10-question assessment (80% to pass), and your certificate is issued immediately, verifiable by its code.",
     "osha": "this course is 100% online — there is no hands-on skills session. Complete the four modules in order and pass the 10-question assessment (80% to pass), and your certificate is issued immediately. Bloodborne pathogens training is an annual requirement — plan to retake it each year.",
-    "instructor": "(1) Complete the online modules in order and pass the 15-question assessment (80% to pass). (2) Book your in-person instructor session, which includes coaching practice and monitored teaching. (3) Once your instructor session is verified, your certificate is issued here.",
+    "instructor": "(1) Complete the online modules in order and pass the 15-question assessment (80% to pass). (2) Book your in-person instructor session, which includes coaching practice and monitored teaching. (3) Complete your monitored teaching — your official AHA BLS Instructor eCard is then issued through the AHA Training Center pathway. There is no Academy-issued certificate for this course; the AHA Instructor eCard is the credential.",
 }
 
 POLICY_VERSION = "2026-10-21-v1"  # All-sales-final + rescheduling terms version
@@ -225,13 +249,16 @@ PREREQUISITES = {
     "acls": "A current BLS Provider card is required. This course is built for providers who are already proficient in BLS skills: you should be able to recognize common cardiac rhythms, read and interpret ECGs, and understand ACLS pharmacology before you begin. You also need internet access to complete the online course at eLearning.heart.org. Designed for healthcare professionals who direct or participate in the management of cardiopulmonary arrest and other cardiovascular emergencies.",
     "pals": "Current BLS Provider status and internet access to complete the online course at eLearning.heart.org. Designed for healthcare professionals who respond to emergencies in infants and children.",
     "bls-skills": "You must have already completed BLS online coursework (with us or another program) and bring your completion record and a photo ID.",
+    "heartsaver-skills": "You must have already completed Heartsaver online coursework (with us or another program) and bring your completion record and a photo ID.",
+    "bls-es": "You need internet access to complete the official AHA HeartCode BLS online course at eLearning.heart.org, and access to a Spanish-speaking AHA Instructor in your area for the hands-on skills session (not included in this listing). Designed for healthcare providers and students in clinical programs.",
+    "heartsaver-fa-cpr-aed-es": "None. You need internet access to complete the online course at eLearning.heart.org, and access to a Spanish-speaking AHA Instructor in your area for the hands-on skills session (not included in this listing).",
+    "heartsaver-cpr-aed-es": "None. You need internet access to complete the online course at eLearning.heart.org, and access to a Spanish-speaking AHA Instructor in your area for the hands-on skills session (not included in this listing).",
     "heartsaver-cpr-aed": "None.",
     "pediatric": "None. Designed for childcare providers, teachers, coaches, and parents.",
     "heartsaver-combined": "None.",
     "first-aid": "None.",
     "aed": "None.",
     "babysitter": "Designed for ages 11 and up who care for children.",
-    "shaken-baby": "None. Designed for childcare professionals, foster/kinship caregivers, and parents.",
     "osha": "None. Your employer remains responsible for site-specific training under OSHA's standard; OSHA does not certify students.",
     "instructor": "Current AHA BLS Provider certification and instructor pathway approval required.",
 }
@@ -239,10 +266,9 @@ PREREQUISITES = {
 CREDENTIAL_OFFERED = {
     "online_only": "A Don't Be Ordinary CPR, AED & First Aid Training, LLC online course-completion certificate with a unique verification code. This is not an AHA eCard.",
     "blended": "A Don't Be Ordinary CPR, AED & First Aid Training, LLC course-completion certificate, issued after your instructor verifies your hands-on skills in person. This is not an AHA eCard.",
-    "skills_only": "Your official AHA BLS Provider eCard (valid two years). The $83 includes the hands-on skills session and the eCard process, issued through the authorized AHA pathway after we verify your official online completion and you pass the hands-on skills session. No online license and no eBook are included.",
-    "aha_blended": "Your official American Heart Association BLS Provider eCard (valid two years), issued through the authorized AHA pathway after you complete the included HeartCode BLS online course and pass your hands-on skills session. The $173 includes the online license, the BLS Provider Manual eBook (included and required), the skills session, and the eCard — no additional charge.",
-    "instructor_led": "Your official American Heart Association BLS Provider eCard (valid two years), issued through the authorized AHA pathway after the complete instructor-led course, written examination, and skills testing. The BLS Provider Manual eBook is included in the course price and is required course material.",
-    "aha_online": "Your official American Heart Association Provider eCard (valid two years), issued through the authorized AHA pathway after you complete the included HeartCode online course and pass your hands-on skills session. The $328 includes the online license (with the Provider Manual eBook inside the HeartCode course), the skills session, and the eCard — no additional charge.",
+    "skills_only": "Your official AHA Provider eCard (valid two years). The price includes the hands-on skills session and the eCard, issued through the authorized AHA pathway after we verify your official online completion and you pass the hands-on skills session. No online license and no eBook are included.",
+    "aha_blended": "Your official American Heart Association BLS Provider eCard (valid two years), issued through the authorized AHA pathway after you complete the included HeartCode BLS online course and pass your hands-on skills session. The $183 includes the online license, the BLS Provider Manual eBook (included and required), the skills session, and the eCard — no additional charge.",
+    "aha_online": "Your official American Heart Association Provider eCard (valid two years), issued through the authorized AHA pathway after you complete the included HeartCode online course and pass your hands-on skills session. The price includes the online license (with the Provider Manual eBook inside the HeartCode course), the skills session, and the eCard — no additional charge.",
 }
 
 COURSE_BY_ID = {c["id"]: c for c in COURSES}
@@ -257,11 +283,11 @@ def is_skills_only(course):
     return course_workflow(course) == "skills_only"
 
 def direct_booking(course):
-    """Courses with no Academy online modules: book the in-person session
-    straight from enrollment (skills-only check-off, instructor-led)."""
-    return course_workflow(course) in ("skills_only", "instructor_led")
+    """Courses with no Academy online modules: book the hands-on skills
+    session straight from enrollment (skills-only check-off)."""
+    return course_workflow(course) == "skills_only"
 
-OFFICIAL_COURSES = {"bls", "bls-skills"}  # AHA eCard pathway
+OFFICIAL_COURSES = {"bls", "bls-skills", "heartsaver-skills"}  # AHA eCard pathway
 
 def is_official(course):
     return course["id"] in OFFICIAL_COURSES
@@ -271,10 +297,23 @@ def is_official(course):
 # arrangement — the BLS eCard pathway above plus the Heartsaver line. The
 # remaining courses are developed by Don't Be Ordinary CPR and carry the
 # independent-course wording.
-OFFICIAL_LANGUAGE_IDS = OFFICIAL_COURSES | {"heartsaver-cpr-aed", "pediatric", "heartsaver-combined", "first-aid", "acls", "pals"}
+OFFICIAL_LANGUAGE_IDS = OFFICIAL_COURSES | {"heartsaver-cpr-aed", "pediatric", "heartsaver-combined", "first-aid", "acls", "pals",
+                                            "bls-es", "heartsaver-fa-cpr-aed-es", "heartsaver-cpr-aed-es"}
 
 def is_official_language(course):
     return course["id"] in OFFICIAL_LANGUAGE_IDS
+
+# Courses whose ONLY credential is the official AHA eCard, issued through
+# the Training Center pathway (Derrick's directive, 2026-12-16): the
+# Academy issues no completion certificate of its own for these courses —
+# no cert code is minted, and student-facing copy points to the AHA eCard.
+# The Academy completion certificate remains only for the Academy's own
+# non-AHA courses (AED Training, Babysitters & Nanny, Bloodborne
+# Pathogens).
+AHA_ECARD_COURSES = OFFICIAL_LANGUAGE_IDS | {"instructor"}
+
+def issues_aha_ecard(course):
+    return course["id"] in AHA_ECARD_COURSES
 
 MODULE_SETS = {
     "cpr": [
@@ -333,41 +372,6 @@ QUIZ_BANKS = {
 # Content is written for the Academy in the instructor's own teaching voice,
 # teaching the established clinical facts of each subject.
 COURSE_CONTENT = {
-    "shaken-baby": {
-        "modules": [
-            ("What Abusive Head Trauma Is",
-             "Abusive head trauma — once called shaken baby syndrome — is a serious brain injury that happens when an infant or young child is shaken violently, struck, thrown, or dropped on purpose. A baby's head is large and heavy compared to the rest of the body, and the neck muscles are weak. That combination lets the brain slam back and forth inside the skull, tearing blood vessels and nerves and causing bleeding, swelling, and bruising of the brain.",
-             "This is child abuse, and it is never a product of normal care. Gentle bouncing on a knee, tossing a toddler in the air, riding in a car over bumps, or an everyday tumble from furniture does NOT cause these injuries. Abusive head trauma almost always happens in a moment when a caregiver loses control — most often over a baby who will not stop crying."),
-            ("Warning Signs and Lasting Harm",
-             "The signs can be easy to miss, because babies cannot tell anyone what happened and there may be no marks on the outside. Warning signs include extreme fussiness or irritability; trouble staying awake; poor feeding; vomiting; pale or bluish skin; a bulging soft spot on the head; pupils that look enlarged or uneven; eyes that cannot focus or follow movement; tremors or seizures; trouble breathing; and, in the worst cases, unconsciousness. Bleeding inside the eyes is a key finding that medical teams look for.",
-             "The harm is often permanent. About one in four children who suffer abusive head trauma die from it, and it is a leading cause of abuse-related death in young children. Many survivors live with cerebral palsy, vision or hearing loss, seizures, developmental delays, or intellectual disability. This is a medical emergency: a child showing these signs needs emergency care right away."),
-            ("Prevention: The Crying Plan",
-             "Abusive head trauma is 100% preventable, and prevention starts before the hard moment arrives. Babies cry — it is their only way to communicate — and in the first months of life there is a peak crying period when the crying is longest and hardest to soothe. When a baby will not stop, first check the basics: hunger, a wet or dirty diaper, temperature, pain, or illness. Then try soothing: feeding, burping, a pacifier, gentle rocking, or a walk.",
-             "If nothing works and your frustration is rising, the safe move is to STOP: put the baby down on their back in a safe place like a crib, walk away for 10 to 15 minutes, and breathe. A crying baby in a safe place is not harmed by crying — but a baby in the hands of an overwhelmed adult can be. Call someone you trust, take turns, and never be afraid to ask for help. Choose every caregiver carefully, tell them plainly that shaking a baby can kill, and never leave a baby with someone who angers easily. It is never — ever — OK to shake, hit, or throw a baby."),
-        ],
-        "questions": [
-            ("What is abusive head trauma?",
-             ["A brain injury caused when a baby is shaken violently or struck", "A condition babies develop from ordinary colic", "An injury from gentle bouncing on a knee", "A normal part of infant development"], 0),
-            ("Why are infants so vulnerable to this injury?",
-             ["Their heads are large and their neck muscles are weak, so the brain can slam inside the skull", "Their skulls have not formed yet", "Their blood does not clot", "They cry more than older children"], 0),
-            ("Which of these can cause abusive head trauma?",
-             ["Riding in a car seat over bumpy roads", "Tossing a baby gently in the air", "Shaking a baby in frustration, even for a few seconds", "A short fall off a couch"], 2),
-            ("Abusive head trauma most often happens when a caregiver is:",
-             ["Feeding the baby", "Frustrated or overwhelmed by a baby who will not stop crying", "Changing a diaper", "At a medical appointment"], 1),
-            ("Which is a warning sign of abusive head trauma?",
-             ["Smiling and cooing", "Vomiting, extreme irritability, and trouble staying awake", "Hiccups after feeding", "Normal crying after a nap"], 1),
-            ("Why can abusive head trauma go unnoticed at first?",
-             ["It causes no symptoms at all", "Its signs can look like a common virus, and there may be no outward marks", "Doctors are not trained to check for it", "It only affects premature babies"], 1),
-            ("How serious is abusive head trauma?",
-             ["It usually heals on its own within a day", "About 1 in 4 children die from it, and many survivors have lifelong disabilities", "It causes brief fussiness only", "It is painful but never dangerous"], 1),
-            ("A baby will not stop crying and you feel overwhelmed. What is the safe move?",
-             ["Shake the baby gently to startle them quiet", "Put the baby down safely in the crib and step away for 10 to 15 minutes", "Hold the baby tighter and keep trying for hours", "Leave the baby alone for the rest of the night"], 1),
-            ("Before leaving your baby with another caregiver, you should:",
-             ["Assume everyone already knows shaking is dangerous", "Tell them plainly that shaking can kill, and choose caregivers who do not anger easily", "Only check that they have a car seat", "Say nothing — it would be impolite"], 1),
-            ("Abusive head trauma is best described as:",
-             ["An unavoidable accident", "100% preventable", "A risk only in daycare centers", "A result of normal play"], 1),
-        ],
-    },
 }
 
 from course_content import CONTENT as _EXTRA_CONTENT
@@ -639,7 +643,10 @@ def seed_if_empty():
     enrollment = {
         "id": "ENR-SAMPLE", "student_id": student["id"], "course_id": "bls",
         "status": "SKILLS_PASSED", "modules_done": [0, 1, 2, 3, 4, 5, 6, 7], "quiz_score": 100,
-        "cert_code": "DBO-2026-0001", "created_at": ts, "completed_at": ts,
+        # BLS is an AHA course: no Academy cert code — the credential is
+        # the official AHA eCard on the roster/eCard pathway.
+        "cert_code": None, "created_at": ts, "completed_at": ts,
+        "roster_status": "not_submitted", "ecard_status": "pending",
         "skills": {"verified_by": "Derrick D. Dennis, Instructor", "at": ts},
     }
     friday = (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%d")
@@ -731,7 +738,7 @@ def current_student(store):
 # be offered a second payable checkout for it. (The December 4, 2026
 # browser test proved the pending-only check let a student who had
 # completed Heartsaver First Aid create a second enrollment and a fresh
-# $107 checkout.) Re-entry happens only through the explicit paths: the
+# $73 checkout.) Re-entry happens only through the explicit paths: the
 # Renew / Recertify action (renewal window, below) or a one-time
 # instructor authorization recorded on the enrollment.
 
@@ -1243,7 +1250,7 @@ def learn(eid):
         flash("Your coursework for this course is the official AHA HeartCode BLS online course at eLearning.heart.org — your access code and instructions are in My Courses.")
         return redirect(url_for("my_courses"))
     if direct_booking(course):
-        flash("This course has no online modules — book your in-person session to complete it.")
+        flash("This course has no online modules — book your hands-on skills session to complete it.")
         return redirect(url_for("book", eid=eid))
     modules = course_modules(course)
     total = len(modules)
@@ -1252,7 +1259,8 @@ def learn(eid):
     while nxt in done_set:
         nxt += 1
     return render_template("learn.html", e=e, course=course, modules=modules,
-                           next_idx=nxt, total=total)
+                           next_idx=nxt, total=total,
+                           aha_ecard=issues_aha_ecard(course))
 
 @app.route("/module/<eid>/<int:idx>", methods=["POST"])
 def module_done(eid, idx):
@@ -1307,17 +1315,25 @@ def quiz(eid):
         score = round(correct / len(questions) * 100)
         e["quiz_score"] = score
         if score >= 80:
-            if not e["cert_code"]:
+            if not issues_aha_ecard(course) and not e["cert_code"]:
+                # Academy completion certificates are minted only for the
+                # Academy's own non-AHA courses — never for AHA courses.
                 e["cert_code"] = "DBO-2026-" + secrets.token_hex(3).upper()
             e["completed_at"] = now_iso()
             if requires_skills(course):
                 e["status"] = "ONLINE_COMPLETE"
                 save_store(store)
-                flash(f"You passed with {score}%. Now book your hands-on skills session — your certificate is issued after your instructor verifies your skills.")
+                if issues_aha_ecard(course):
+                    flash(f"You passed with {score}%. Now book your hands-on skills session — your official AHA eCard is issued through the American Heart Association after your instructor verifies your skills.")
+                else:
+                    flash(f"You passed with {score}%. Now book your hands-on skills session — your certificate is issued after your instructor verifies your skills.")
             else:
                 e["status"] = "COMPLETE"
                 save_store(store)
-                flash(f"You passed with {score}%. This course is completed entirely online — your certificate is ready.")
+                if issues_aha_ecard(course):
+                    flash(f"You passed with {score}%. This course is completed entirely online — your official AHA eCard is issued through the American Heart Association once your course requirements are complete.")
+                else:
+                    flash(f"You passed with {score}%. This course is completed entirely online — your certificate is ready.")
             return redirect(url_for("my_courses"))
         save_store(store)
         flash(f"You scored {score}% — 80% is required to pass. Review the modules and try again; your instructor would rather you really know this.")
@@ -1333,7 +1349,7 @@ def upload_completion(eid):
     course = find_course(e["course_id"])
     wf = course_workflow(course)
     allowed = (wf == "aha_blended" and e["status"] in ("LICENSE_ASSIGNED", "COMPLETION_SUBMITTED")) or \
-              (e["course_id"] == "bls-skills" and e["status"] in ("ENROLLED", "SKILLS_BOOKED"))
+              (e["course_id"] in ("bls-skills", "heartsaver-skills") and e["status"] in ("ENROLLED", "SKILLS_BOOKED"))
     f = request.files.get("certificate")
     if not allowed or not f or not f.filename:
         flash("That upload is not available for this enrollment right now.")
@@ -1718,6 +1734,8 @@ def book(eid):
         save_store(store)
         if existing and reschedules_used:
             flash(f"Session rescheduled to {date} — {block}. That was your one complimentary reschedule for this reservation. Bring a photo ID.")
+        elif issues_aha_ecard(course):
+            flash(f"Skills session booked for {date} — {block}. Bring a photo ID. Your official AHA eCard is issued through the American Heart Association after your instructor verifies your skills. One complimentary reschedule is included with at least 24 hours' notice.")
         else:
             flash(f"Skills session booked for {date} — {block}. Bring a photo ID. Your certificate is issued here after your instructor verifies your skills. One complimentary reschedule is included with at least 24 hours' notice.")
         return redirect(url_for("my_courses"))
@@ -2027,14 +2045,15 @@ def skills_pass(eid):
             # before skills testing can be marked complete. (The BLS
             # blended pathway reaches SKILLS_BOOKED only via VERIFIED, so
             # this gate bites chiefly for the skills-only check-off.)
-            if e["course_id"] == "bls-skills":
+            if e["course_id"] in ("bls-skills", "heartsaver-skills"):
                 flash("Verify this student's official AHA online completion before marking skills passed.")
                 return redirect(url_for("instructor_student", eid=eid))
         if not e.get("completed_at"):
             e["completed_at"] = now_iso()
-        if e["course_id"] not in OFFICIAL_COURSES and not e.get("cert_code"):
-            # Official-pathway students receive the AHA eCard, not an
-            # Academy completion certificate.
+        if e["course_id"] not in AHA_ECARD_COURSES and not e.get("cert_code"):
+            # AHA-course students receive the official AHA eCard through
+            # the Training Center pathway, not an Academy completion
+            # certificate — no cert code is minted for them.
             e["cert_code"] = "DBO-2026-" + secrets.token_hex(3).upper()
         if e["course_id"] in OFFICIAL_COURSES:
             e.setdefault("roster_status", "not_submitted")

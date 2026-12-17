@@ -16,7 +16,7 @@
             <li><strong>Document you receive:</strong> {{ credential }}</li>
             <li><strong>Acceptance:</strong> Verify with your employer or licensing body that this course meets your requirement before purchasing.</li>
             <li><strong>Sales policy:</strong> ALL SALES ARE FINAL — no voluntary refunds. Full terms, including the required exceptions (duplicate or incorrect charges, undelivered training, and refunds required by law), are in our <a href="{{ url_for('policy') }}">Sales &amp; Rescheduling Policy</a>.</li>
-            {% if workflow != 'online_only' and course.id not in ['first-aid', 'aed'] %}<li><strong>Rescheduling:</strong> One complimentary reschedule per hands-on skills session reservation, requested at least 24 hours before your appointment. Details in the policy.</li>{% endif %}
+            {% if workflow != 'online_only' and course.id not in ['first-aid', 'aed', 'bls-es', 'heartsaver-fa-cpr-aed-es', 'heartsaver-cpr-aed-es'] %}<li><strong>Rescheduling:</strong> One complimentary reschedule per hands-on skills session reservation, requested at least 24 hours before your appointment. Details in the policy.</li>{% endif %}
         </ul>
     </div>
 
