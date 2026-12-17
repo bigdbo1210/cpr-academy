@@ -15,7 +15,15 @@
 .step h3 { margin: 4px 0 5px; font-size: 15px; }
 .step p { margin: 0; font-size: 13px; color: #5a6a7d; line-height: 1.5; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
-.course { background: white; border: 1px solid #e4ddcf; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; height: 100%; box-sizing: border-box; box-shadow: 0 2px 8px rgba(20,24,29,0.05); }
+.course { background: white; border: 1px solid #e4ddcf; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; height: 100%; box-sizing: border-box; box-shadow: 0 2px 8px rgba(20,24,29,0.05); scroll-margin-top: 16px; }
+.find { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin: 0 0 16px; }
+.find .lbl { font-size: 13px; font-weight: 700; color: #14181d; margin-right: 2px; }
+.find a { font-size: 12.5px; font-weight: 600; color: #9d1b25; background: #fdf6ec; border: 1px solid #e4ddcf; border-radius: 999px; padding: 4px 11px; text-decoration: none; }
+.find a:hover { background: #f7e3ba; }
+.course .includes { margin-top: 10px; border-top: 1px solid #f0ead9; padding-top: 9px; }
+.course .includes .h { font-size: 11.5px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase; color: #14181d; margin-bottom: 4px; }
+.course .includes ul { list-style: none; margin: 0; padding: 0; font-size: 12.5px; color: #41505f; line-height: 1.5; }
+.course .includes li::before { content: "✓"; color: #c22430; font-weight: 800; margin-right: 6px; }
 .course img.course-img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; display: block; border-radius: 8px; margin-bottom: 12px; }
 .course .tag { font-size: 11px; font-weight: bold; letter-spacing: 0.6px; text-transform: uppercase; color: #9d1b25; line-height: 1.3; min-height: 2.6em; margin-bottom: 4px; }
 .course h3 { margin: 0 0 6px; font-size: 16.5px; line-height: 1.3; min-height: 2.6em; }
@@ -68,13 +76,43 @@
 </div>
 
 <h2 id="courses" style="margin: 6px 0 14px;">Course Catalog</h2>
+{% set short_names = {
+    "bls": "BLS",
+    "bls-skills": "BLS Check-Off",
+    "heartsaver-skills": "Heartsaver Check-Off",
+    "acls": "ACLS",
+    "pals": "PALS",
+    "heartsaver-cpr-aed": "Heartsaver CPR AED",
+    "pediatric": "Pediatric",
+    "heartsaver-combined": "First Aid CPR AED",
+    "first-aid": "First Aid Only",
+    "aed": "AED Training",
+    "babysitter": "Babysitters &amp; Nanny",
+    "osha": "Bloodborne Pathogens",
+    "instructor": "Instructor",
+    "bls-es": "Spanish BLS",
+    "heartsaver-fa-cpr-aed-es": "Spanish First Aid CPR AED",
+    "heartsaver-cpr-aed-es": "Spanish CPR AED"
+} %}
+<div class="find">
+    <span class="lbl">Find your course:</span>
+    {% for c in courses %}<a href="#course-{{ c.id }}">{{ short_names[c.id] | safe }}</a>{% endfor %}
+</div>
 <div class="grid">
     {% for c in courses %}
-    <div class="course">
+    <div class="course" id="course-{{ c.id }}">
         <img class="course-img" src="{{ url_for('static', filename='img/tiles/tile-' + c.id + '.jpg') }}" alt="{{ c.name }}">
         <div class="tag">{{ c.tag }}</div>
         <h3>{{ c.name }}</h3>
         <p>{{ c.blurb }}</p>
+        {% if c.includes %}
+        <div class="includes">
+            <div class="h">What's included</div>
+            <ul>
+                {% for item in c.includes %}<li>{{ item }}</li>{% endfor %}
+            </ul>
+        </div>
+        {% endif %}
         <div class="row">
             <div class="price">${{ c.price }}</div>
             <a class="btn" href="{{ url_for('course_detail', cid=c.id) }}">View &amp; Enroll</a>
