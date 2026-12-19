@@ -32,6 +32,38 @@
 .price { font-size: 22px; font-weight: 800; color: #14181d; }
 .resume { background: white; border: 1px dashed #c9cfd8; border-radius: 10px; padding: 14px 17px; margin-bottom: 20px; display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .resume div { flex: 1; min-width: 220px; }
+.finder { background: white; border: 1px solid #e4ddcf; border-top: 5px solid #c22430; border-radius: 12px; padding: 20px; margin-bottom: 22px; box-shadow: 0 2px 8px rgba(20,24,29,0.05); }
+.finder h2 { margin: 0 0 4px; font-size: 21px; }
+.finder .fslogan { color: #9d1b25; font-size: 15px; font-weight: 800; margin: 0 0 6px; }
+.finder .fsub { color: #5a6a7d; font-size: 13.5px; line-height: 1.55; margin: 0 0 14px; max-width: 640px; }
+.fprogress { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.fprogress .flabel { font-size: 11.5px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; color: #14181d; }
+.fdots { display: flex; gap: 6px; }
+.fdot { width: 26px; height: 6px; border-radius: 3px; background: #e4ddcf; }
+.fdot.on { background: #f2b134; }
+.fdot.done { background: #c22430; }
+.fq { font-size: 16.5px; font-weight: 800; margin: 0 0 10px; }
+.fopts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 640px) { .fopts { grid-template-columns: 1fr; } }
+.fopt { display: block; width: 100%; text-align: left; background: #fdf6ec; border: 1px solid #e4ddcf; border-radius: 10px; padding: 14px 16px; font-size: 15px; font-weight: 700; color: #14181d; cursor: pointer; min-height: 54px; }
+.fopt:hover { background: #f7e3ba; }
+.fopt span { display: block; font-size: 12.5px; font-weight: normal; color: #5a6a7d; margin-top: 3px; line-height: 1.45; }
+.fback { background: none; border: none; color: #9d1b25; font-size: 13px; font-weight: 700; cursor: pointer; padding: 0; margin-top: 14px; }
+.fhelp { font-size: 12.5px; color: #5a6a7d; margin: 16px 0 0; }
+.fresult { border: 1px solid #e4ddcf; border-radius: 10px; padding: 16px; display: flex; gap: 16px; flex-wrap: wrap; }
+.fresult img { width: 210px; max-width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 8px; flex: none; }
+.fresult .fmain { flex: 1; min-width: 230px; }
+.fresult .ftag { font-size: 11px; font-weight: bold; letter-spacing: 0.6px; text-transform: uppercase; color: #9d1b25; margin-bottom: 4px; }
+.fresult h3 { margin: 0 0 6px; font-size: 18px; line-height: 1.3; }
+.fresult .fprice { font-size: 30px; font-weight: 800; color: #14181d; margin: 2px 0 2px; }
+.fresult .fline { font-size: 13.5px; font-weight: 700; color: #14181d; margin: 0 0 8px; }
+.fresult .fnote { font-size: 13px; color: #41505f; line-height: 1.55; margin: 0 0 8px; }
+.fresult .includes { margin: 8px 0 10px; }
+.fresult .includes .h { font-size: 11.5px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase; color: #14181d; margin-bottom: 4px; }
+.fresult .includes ul { list-style: none; margin: 0; padding: 0; font-size: 12.5px; color: #41505f; line-height: 1.5; }
+.fresult .includes li::before { content: "✓"; color: #c22430; font-weight: 800; margin-right: 6px; }
+.fresult .fhours { font-size: 12.5px; color: #5a6a7d; line-height: 1.55; margin: 0 0 12px; }
+.fresult .btn { margin-right: 8px; margin-bottom: 6px; }
 {% endblock %}
 {% block content %}
 <div class="hero">
@@ -51,6 +83,63 @@
     <div class="step"><div class="n">1</div><h3>Learn Online</h3><p>Enroll and work through the lessons and assessment online. Pass, and you receive an online course completion certificate with a verifiable code.</p></div>
     <div class="step"><div class="n">2</div><h3>Book Your Hands-On Skills Session</h3><p>Pick a hands-on skills session block that fits your life. Twenty to thirty minutes with your instructor — that's where skill becomes real.</p></div>
     <div class="step"><div class="n">3</div><h3>Get Your Card / Certificate</h3><p>Your instructor verifies your skills in person, and your course completion eCard or certificate is issued. Employers can verify your completion record anytime.</p></div>
+</div>
+
+<div class="finder" id="finder">
+    <h2>Find Your Course — 3 Taps</h2>
+    <p class="fslogan">Get certified or renewed today and save a life.</p>
+    <p class="fsub">Answer three quick questions and we will point you to the one course that fits — with the full price up front. One price. eBook included. Nothing to buy after.</p>
+    <div class="fprogress">
+        <span class="flabel" id="fStepLabel">Step 1 of 3</span>
+        <span class="fdots"><span class="fdot on" id="fdot1"></span><span class="fdot" id="fdot2"></span><span class="fdot" id="fdot3"></span></span>
+    </div>
+
+    <div id="fStep1">
+        <p class="fq">Who is this course for?</p>
+        <div class="fopts">
+            <button type="button" class="fopt" onclick="finderAudience('healthcare')">Healthcare professional<span>Nurses, EMTs, hospital, clinic, and dental staff</span></button>
+            <button type="button" class="fopt" onclick="finderAudience('workplace')">Workplace or school<span>A course your job or school requires</span></button>
+            <button type="button" class="fopt" onclick="finderAudience('parent')">Parent or caregiver<span>For your family, your children, your peace of mind</span></button>
+            <button type="button" class="fopt" onclick="finderAudience('instructor')">Instructor path<span>Teach BLS classes of your own</span></button>
+        </div>
+    </div>
+
+    <div id="fStep2" hidden>
+        <p class="fq">What do you need?</p>
+        <div class="fopts" id="fNeeds"></div>
+        <button type="button" class="fback" onclick="finderShow(1)">&larr; Back</button>
+    </div>
+
+    <div id="fStep3" hidden>
+        <p class="fq">New certification or renewal?</p>
+        <div class="fopts">
+            <button type="button" class="fopt" onclick="finderMode('new')">New certification<span>This is my first time earning this card</span></button>
+            <button type="button" class="fopt" onclick="finderMode('renewal')">Renewal<span>My card is expiring — or already expired</span></button>
+        </div>
+        <button type="button" class="fback" onclick="finderShow(2)">&larr; Back</button>
+    </div>
+
+    <div id="fResult" hidden>
+        <div class="fresult">
+            <img id="fImg" src="" alt="">
+            <div class="fmain">
+                <div class="ftag" id="fTag"></div>
+                <h3 id="fName"></h3>
+                <div class="fprice" id="fPrice"></div>
+                <p class="fline" id="fLine"></p>
+                <p class="fnote" id="fNote"></p>
+                <div class="includes">
+                    <div class="h">What's included</div>
+                    <ul id="fIncludes"></ul>
+                </div>
+                <p class="fhours"><strong>Hands-on skills sessions:</strong> Monday–Thursday 4:00–9:00 PM · Friday 8:00–11:00 AM and 4:00–9:00 PM · Saturday 9:00 AM–3:00 PM · Sunday by appointment only.</p>
+                <a class="btn" id="fCta" href="#">View &amp; Enroll</a>
+                <button type="button" class="btn ghost" onclick="finderRestart()">Start over</button>
+            </div>
+        </div>
+    </div>
+
+    <p class="fhelp">Not sure? Call or text <strong>(502) 835-8535</strong> and we will point you to the right course.</p>
 </div>
 
 <form class="resume" method="POST" action="{{ url_for('resume') }}">
@@ -120,4 +209,130 @@
     </div>
     {% endfor %}
 </div>
+
+<script>
+var COURSE_DATA = {
+{% for c in courses %}
+    {{ c.id | tojson }}: {"name": {{ c.name | tojson }}, "price": {{ c.price }}, "tag": {{ c.tag | tojson }}, "includes": {{ c.includes | tojson }}},
+{% endfor %}
+};
+var TILE_BASE = "{{ url_for('static', filename='img/tiles/tile-') }}";
+var COURSE_BASE = "{{ url_for('course_detail', cid='__ID__') }}".replace("__ID__", "");
+var SKILLS_ONLY = {"bls-skills": true, "heartsaver-skills": true};
+var FINDER_FLOW = {
+    "healthcare": [
+        {"course": "bls", "label": "BLS — Basic Life Support", "sub": "The standard for healthcare providers", "mode": true},
+        {"course": "acls", "label": "ACLS — Advanced Cardiovascular Life Support", "sub": "Advanced cardiac care teams", "mode": true},
+        {"course": "pals", "label": "PALS — Pediatric Advanced Life Support", "sub": "Advanced care for infants and children", "mode": true},
+        {"course": "bls-skills", "label": "Skills check-off only", "sub": "I already finished HeartCode BLS online — I just need the hands-on session", "mode": false}
+    ],
+    "workplace": [
+        {"course": "heartsaver-cpr-aed", "label": "CPR & AED for my job", "sub": "The workplace standard", "mode": true},
+        {"course": "heartsaver-combined", "label": "First Aid + CPR & AED for my job", "sub": "The complete Heartsaver package in one course", "mode": true},
+        {"course": "first-aid", "label": "First Aid only", "sub": "Online-only course — no hands-on session", "mode": false},
+        {"course": "heartsaver-k12-cpr", "label": "K-12 school — CPR & AED", "sub": "For K-12 students, faculty, and staff only", "mode": true},
+        {"course": "heartsaver-k12-fa", "label": "K-12 school — First Aid + CPR & AED", "sub": "For K-12 students, faculty, and staff only", "mode": true},
+        {"course": "heartsaver-skills", "label": "Skills check-off only", "sub": "I already finished my Heartsaver course online — I just need the hands-on session", "mode": false}
+    ],
+    "parent": [
+        {"course": "pediatric", "label": "CPR & AED for babies and children", "sub": "Heartsaver Pediatric — built for childcare and family caregivers", "mode": true},
+        {"course": "heartsaver-cpr-aed", "label": "CPR & AED — adults, children & infants", "sub": "The full Heartsaver CPR AED course", "mode": true},
+        {"course": "heartsaver-combined", "label": "First Aid + CPR & AED", "sub": "The complete Heartsaver package in one course", "mode": true},
+        {"course": "first-aid", "label": "First Aid only", "sub": "Online-only course — no hands-on session", "mode": false}
+    ],
+    "instructor": [
+        {"course": "instructor", "label": "Become a BLS Instructor", "sub": "Instructor Essentials, coaching practice, and monitored teaching", "mode": false}
+    ]
+};
+var finderState = {"audience": null, "course": null, "mode": null};
+
+function finderShow(step) {
+    document.getElementById("fStep1").hidden = step !== 1;
+    document.getElementById("fStep2").hidden = step !== 2;
+    document.getElementById("fStep3").hidden = step !== 3;
+    document.getElementById("fResult").hidden = step !== 4;
+    var labels = {1: "Step 1 of 3", 2: "Step 2 of 3", 3: "Step 3 of 3", 4: "Your course"};
+    document.getElementById("fStepLabel").textContent = labels[step];
+    for (var i = 1; i <= 3; i++) {
+        var dot = document.getElementById("fdot" + i);
+        dot.className = "fdot" + (step === i ? " on" : (step > i ? " done" : ""));
+    }
+    document.getElementById("finder").scrollIntoView({behavior: "smooth", block: "start"});
+}
+
+function finderAudience(key) {
+    finderState.audience = key;
+    var box = document.getElementById("fNeeds");
+    box.innerHTML = "";
+    FINDER_FLOW[key].forEach(function (need, idx) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "fopt";
+        b.textContent = need.label;
+        var s = document.createElement("span");
+        s.textContent = need.sub;
+        b.appendChild(s);
+        b.onclick = function () { finderNeed(idx); };
+        box.appendChild(b);
+    });
+    finderShow(2);
+}
+
+function finderNeed(idx) {
+    var need = FINDER_FLOW[finderState.audience][idx];
+    finderState.course = need.course;
+    if (need.mode) {
+        finderShow(3);
+    } else {
+        finderState.mode = null;
+        finderResult();
+    }
+}
+
+function finderMode(mode) {
+    finderState.mode = mode;
+    finderResult();
+}
+
+function finderResult() {
+    var d = COURSE_DATA[finderState.course];
+    document.getElementById("fImg").src = TILE_BASE + finderState.course + ".jpg";
+    document.getElementById("fImg").alt = d.name;
+    document.getElementById("fTag").textContent = d.tag;
+    document.getElementById("fName").textContent = d.name;
+    document.getElementById("fPrice").textContent = "$" + d.price;
+    var line = "One price. eBook included. Nothing to buy after.";
+    var note = "";
+    if (SKILLS_ONLY[finderState.course]) {
+        line = "One price. Skills session and eCard included. Nothing to buy after.";
+        note = "A check-off is the hands-on session only — bring the completion record from your online course. No online license or eBook is included with a check-off.";
+    } else if (finderState.course === "first-aid") {
+        note = "This course is online-only — no hands-on skills session. Learn at your own pace, on your schedule.";
+    } else if (finderState.course === "instructor") {
+        note = "The instructor pathway — BLS Instructor Essentials, coaching practice, and monitored teaching, with the printed BLS Instructor manual included.";
+    } else if (finderState.mode === "renewal") {
+        note = "Renewing? Same course, same price — finish the online part, pass your hands-on skills session, and your eCard is valid for another two years.";
+    } else if (finderState.mode === "new") {
+        note = "First time? Everything you need is in the one price — the online course, the eBook, your hands-on skills session, and your eCard.";
+    }
+    document.getElementById("fLine").textContent = line;
+    document.getElementById("fNote").textContent = note;
+    var ul = document.getElementById("fIncludes");
+    ul.innerHTML = "";
+    (d.includes || []).forEach(function (item) {
+        var li = document.createElement("li");
+        li.textContent = item;
+        ul.appendChild(li);
+    });
+    var cta = document.getElementById("fCta");
+    cta.href = COURSE_BASE + finderState.course;
+    cta.textContent = "View & Enroll — $" + d.price;
+    finderShow(4);
+}
+
+function finderRestart() {
+    finderState = {"audience": null, "course": null, "mode": null};
+    finderShow(1);
+}
+</script>
 {% endblock %}
